@@ -387,6 +387,79 @@ static void flush_icache_hard(int);
 static void flush_icache_lazy(int);
 static void flush_icache_none(int);
 
+/* PPCJIT_STATS=1: per-5-second counters of JIT activity, to see whether a
+   slow guest is compiling, flushing or checksumming all the time. */
+static int jit_st_on = -1;
+static uae_u32 jit_st_compile, jit_st_bytes, jit_st_hard, jit_st_lazy,
+    jit_st_ckgood, jit_st_ckbad, jit_st_miss, jit_st_execnormal;
+static uae_u32 jit_st_hard_reason[8];
+static double jit_st_last;
+
+/* top PCs per window: [0] = compiled blocks, [1] = cache misses */
+#define JIT_ST_SLOTS 256
+static struct { uae_u32 pc, n; } jit_st_pc[2][JIT_ST_SLOTS];
+static void jit_st_note(int k, uae_u32 pc)
+{
+    if (jit_st_on <= 0)
+        return;
+    uae_u32 h = (pc * 2654435761u) >> 24;
+    for (int i = 0; i < 8; i++) {
+        uae_u32 j = (h + i) & (JIT_ST_SLOTS - 1);
+        if (jit_st_pc[k][j].n == 0 || jit_st_pc[k][j].pc == pc) {
+            jit_st_pc[k][j].pc = pc;
+            jit_st_pc[k][j].n++;
+            return;
+        }
+    }
+}
+static void jit_st_top(int k, const char *what)
+{
+    TCHAR buf[256];
+    int len = 0;
+    for (int t = 0; t < 6; t++) {
+        int best = -1;
+        for (int j = 0; j < JIT_ST_SLOTS; j++)
+            if (jit_st_pc[k][j].n && (best < 0 || jit_st_pc[k][j].n > jit_st_pc[k][best].n))
+                best = j;
+        if (best < 0)
+            break;
+        len += _sntprintf(buf + len, 256 - len, _T(" %08x:%u"), jit_st_pc[k][best].pc, jit_st_pc[k][best].n);
+        jit_st_pc[k][best].n = 0;
+    }
+    buf[len] = 0;
+    write_log(_T("JITSTATS   top %s:%s\n"), what, buf);
+    memset(jit_st_pc[k], 0, sizeof jit_st_pc[k]);
+}
+
+static void jit_stats_tick(void)
+{
+    struct timespec ts;
+    double now;
+    if (jit_st_on < 0)
+        jit_st_on = getenv("PPCJIT_STATS") != NULL;
+    if (!jit_st_on)
+        return;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now = ts.tv_sec + ts.tv_nsec * 1e-9;
+    if (jit_st_last == 0)
+        jit_st_last = now;
+    if (now - jit_st_last < 5.0)
+        return;
+    write_log(_T("JITSTATS %.1fs: compile %u (%u KB) miss %u "
+        "flush hard %u [%u %u %u %u] lazy %u checksum ok %u bad %u\n"),
+        now - jit_st_last, jit_st_compile, jit_st_bytes >> 10,
+        jit_st_miss, jit_st_hard, jit_st_hard_reason[0], jit_st_hard_reason[1],
+        jit_st_hard_reason[2], jit_st_hard_reason[3], jit_st_lazy,
+        jit_st_ckgood, jit_st_ckbad);
+    jit_st_compile = jit_st_bytes = jit_st_hard = jit_st_lazy = 0;
+    jit_st_ckgood = jit_st_ckbad = jit_st_miss = jit_st_execnormal = 0;
+    memset(jit_st_hard_reason, 0, sizeof jit_st_hard_reason);
+    jit_st_top(0, "compile");
+    jit_st_top(1, "miss");
+    write_log(_T("JITSTATS   pc now %08x\n"), m68k_getpc());
+    jit_st_last = now;
+}
+
 #if defined(JIT_DEBUG_MEM_CORRUPTION) && !defined(_WIN32)
 // JIT Page 0 DMA Guard
 // Protects the first 4KB of Amiga memory (natmem page 0) from corruption
@@ -3562,6 +3635,8 @@ static void recompile_block(void)
 
 static void cache_miss(void)
 {
+    jit_st_miss++;
+    jit_st_note(1, m68k_getpc());
 #if defined(JIT_DEBUG_MEM_CORRUPTION) && !defined(_WIN32)
     jit_dbg_check_vec2_dispatch("cache_miss");
 #endif
@@ -3597,6 +3672,10 @@ static inline int block_check_checksum(blockinfo* bi)
         c1 = c2 = 1;  /* Make sure it doesn't match */
 
     isgood = (c1 == bi->c1 && c2 == bi->c2);
+    if (isgood)
+        jit_st_ckgood++;
+    else
+        jit_st_ckbad++;
 
     if (isgood) {
         /* This block is still OK. So we reactivate. Of course, that
@@ -4061,6 +4140,10 @@ void flush_icache_hard(int n)
 {
     blockinfo* bi, * dbi;
 
+    jit_st_hard++;
+    jit_st_hard_reason[n & 7]++;
+    jit_stats_tick();
+
     bi = active;
     while (bi) {
         cache_tags[cacheline(bi->pc_p)].handler = (cpuop_func*)popall_execute_normal;
@@ -4098,6 +4181,9 @@ static inline void flush_icache_lazy(int v)
 {
     blockinfo* bi;
     blockinfo* bi2;
+
+    jit_st_lazy++;
+    jit_stats_tick();
 
     if (!active)
         return;
@@ -4201,6 +4287,9 @@ static bool jit_trap_demote_opcode(uae_u32 op)
 
 void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
 {
+    jit_st_compile++;
+    jit_st_note(0, start_pc + (uae_u32)((uae_u8*)pc_hist[0].location - (uae_u8*)start_pc_p));
+    jit_stats_tick();
     if (cache_enabled && compiled_code && currprefs.cpu_model >= 68020) {
 		jit_begin_write_window();
 #ifdef PROFILE_COMPILE_TIME
@@ -4610,6 +4699,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
 
 
         flush_cpu_icache((void*)current_block_start_target, (void*)target);
+        jit_st_bytes += (uae_u32)((uae_u8*)target - (uae_u8*)current_block_start_target);
         current_compile_p = get_target();
         raise_in_cl_list(bi);
         bi->nexthandler = current_compile_p;
