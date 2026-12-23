@@ -42,8 +42,11 @@ int max_uae_height = 8192;
 extern void picasso_trigger_vblank(void);
 extern void inputdevice_handle_inputcode(void);
 extern void unix_rtg_overlay_sprite(int monid, uae_u32 *dst, int width, int height, int rowpixels);
+extern bool unix_rtg_sprite_rows(int monid, int *y0, int *y1);
 
 uae_u32 p96_rgbx16[65536];
+/* format p96_rgbx16 was last built for (-1: unknown) */
+static int unix_p96_table_fmt = -1;
 float p96vblank = 60.0f;
 bool gfx_hdr;
 int flashscreen;
@@ -105,6 +108,7 @@ static void unix_init_colors(void)
     alloc_colors64k(0, 8, 8, 8, 16, 8, 0, 8, 24, 1, 0);
     notice_new_xcolors();
     alloc_colors_picasso(8, 8, 8, 16, 8, 0, RGBFB_R8G8B8A8, p96_rgbx16);
+    unix_p96_table_fmt = -1;
 }
 
 static void unix_alloc_buffer(int monid, struct vidbuffer *buffer, int width, int height)
@@ -913,6 +917,7 @@ uae_u8 *uaegfx_getrtgbuffer(int monid, int *widthp, int *heightp, int *pitch, in
         }
     } else {
         alloc_colors_picasso(8, 8, 8, 16, 8, 0, (RGBFTYPE)state->RGBFormat, p96_rgbx16);
+        unix_p96_table_fmt = -1;
         unix_picasso_render_pixels(bank->baseaddr + offset, width, height, state->BytesPerRow,
             srcpixbytes, (RGBFTYPE)state->RGBFormat, pvidinfo->clut, dst, width * dstpixbytes);
     }
@@ -929,17 +934,171 @@ void uaegfx_freertgbuffer(int, uae_u8 *dst)
     xfree(dst);
 }
 
+static void unix_picasso_render_row(const uae_u8 *src, uae_u32 *dst, int width,
+    int srcpixbytes, RGBFTYPE rgbfmt, const uae_u32 *clut, const uae_u32 *rgbx16)
+{
+    /* the common formats without a per-pixel switch */
+    switch (rgbfmt) {
+    case RGBFB_R5G6B5:
+    case RGBFB_R5G5B5:
+    case RGBFB_R5G6B5PC:
+    case RGBFB_R5G5B5PC:
+    case RGBFB_B5G6R5PC:
+    case RGBFB_B5G5R5PC:
+        for (int x = 0; x < width; x++) {
+            dst[x] = rgbx16[src[x * 2] | (src[x * 2 + 1] << 8)];
+        }
+        return;
+    case RGBFB_CLUT:
+        for (int x = 0; x < width; x++) {
+            dst[x] = clut[src[x]];
+        }
+        return;
+    case RGBFB_B8G8R8A8:
+        for (int x = 0; x < width; x++) {
+            const uae_u8 *p = src + x * 4;
+            dst[x] = ((uae_u32)p[3] << 24) | ((uae_u32)p[2] << 16) | ((uae_u32)p[1] << 8) | p[0];
+        }
+        return;
+    case RGBFB_A8R8G8B8:
+        for (int x = 0; x < width; x++) {
+            const uae_u8 *p = src + x * 4;
+            dst[x] = ((uae_u32)p[0] << 24) | ((uae_u32)p[1] << 16) | ((uae_u32)p[2] << 8) | p[3];
+        }
+        return;
+    default:
+        for (int x = 0; x < width; x++) {
+            dst[x] = unix_picasso_convert_pixel(src + x * srcpixbytes, rgbfmt, clut, rgbx16);
+        }
+        return;
+    }
+}
+
 static void unix_picasso_render_pixels(const uae_u8 *srcbase, int width, int height,
     int srcrowbytes, int srcpixbytes, RGBFTYPE rgbfmt, const uae_u32 *clut,
     uae_u8 *dstbase, int dstrowbytes, const uae_u32 *rgbx16)
 {
     for (int y = 0; y < height; y++) {
-        const uae_u8 *src = srcbase + y * srcrowbytes;
-        uae_u32 *dst = (uae_u32 *)(dstbase + y * dstrowbytes);
-        for (int x = 0; x < width; x++) {
-            dst[x] = unix_picasso_convert_pixel(src + x * srcpixbytes, rgbfmt, clut, rgbx16);
+        unix_picasso_render_row(srcbase + y * srcrowbytes, (uae_u32 *)(dstbase + y * dstrowbytes),
+            width, srcpixbytes, rgbfmt, clut, rgbx16);
+    }
+}
+
+/* Dirty-row RTG rendering: a shadow copy of the guest framebuffer finds
+   the rows that changed, only those are converted, and the GL upload is
+   limited to them (none at all on an idle screen). The full-screen
+   convert + 7.7 MB upload per frame was a third of a core on the A1222. */
+struct unix_rtg_shadow_state
+{
+    std::vector<uae_u8> src;
+    const uae_u8 *base;
+    const uae_u8 *dstbuf;
+    int width, height, bpr, pixbytes, fmt, dstrowbytes;
+    uae_u32 clut[256];
+    bool valid;
+    bool sprite_had;
+    int sprite_y0, sprite_y1;
+};
+static unix_rtg_shadow_state unix_rtg_shadows[MAX_AMIGAMONITORS];
+static int unix_rtg_dirty_y0[MAX_AMIGAMONITORS] = { 0 };
+static int unix_rtg_dirty_y1[MAX_AMIGAMONITORS] = { 0 };
+static const uae_u8 *unix_rtg_dirty_buf[MAX_AMIGAMONITORS];
+static bool unix_rtg_dirty_known[MAX_AMIGAMONITORS];
+
+static void unix_rtg_mark_dirty(int monid, int y0, int y1)
+{
+    if (y0 > y1) {
+        return;
+    }
+    if (unix_rtg_dirty_y0[monid] > unix_rtg_dirty_y1[monid]) {
+        unix_rtg_dirty_y0[monid] = y0;
+        unix_rtg_dirty_y1[monid] = y1;
+    } else {
+        if (y0 < unix_rtg_dirty_y0[monid]) unix_rtg_dirty_y0[monid] = y0;
+        if (y1 > unix_rtg_dirty_y1[monid]) unix_rtg_dirty_y1[monid] = y1;
+    }
+}
+
+static void unix_rtg_forget_dirty(int monid)
+{
+    unix_rtg_shadows[monid].valid = false;
+    unix_rtg_dirty_known[monid] = false;
+}
+
+/* For the presenter: if pixels is the RTG buffer last rendered for this
+   monitor, return the rows changed since the previous call (y0 > y1: none). */
+bool unix_rtg_take_dirty_rows(const uae_u8 *pixels, int *y0, int *y1)
+{
+    for (int m = 0; m < MAX_AMIGAMONITORS; m++) {
+        if (unix_rtg_dirty_known[m] && unix_rtg_dirty_buf[m] == pixels) {
+            static bool logged;
+            if (!logged) {
+                logged = true;
+                write_log(_T("Unix RTG: dirty-row upload active\n"));
+            }
+            *y0 = unix_rtg_dirty_y0[m];
+            *y1 = unix_rtg_dirty_y1[m];
+            unix_rtg_dirty_y0[m] = 1;
+            unix_rtg_dirty_y1[m] = 0;
+            return true;
         }
     }
+    return false;
+}
+
+static bool unix_rtg_render_dirty(int monid, const uae_u8 *srcbase, int width, int height,
+    int bpr, int pixbytes, RGBFTYPE fmt, const uae_u32 *clut, struct vidbuffer *vb, bool full)
+{
+    unix_rtg_shadow_state *sh = &unix_rtg_shadows[monid];
+    size_t rowlen = (size_t)width * pixbytes;
+    if (!sh->valid || sh->base != srcbase || sh->width != width || sh->height != height ||
+        sh->bpr != bpr || sh->pixbytes != pixbytes || sh->fmt != fmt ||
+        sh->dstbuf != vb->bufmem || sh->dstrowbytes != vb->rowbytes ||
+        (fmt == RGBFB_CLUT && memcmp(sh->clut, clut, sizeof sh->clut))) {
+        full = true;
+    }
+    if (full) {
+        sh->src.resize(rowlen * height);
+        sh->base = srcbase;
+        sh->dstbuf = vb->bufmem;
+        sh->width = width;
+        sh->height = height;
+        sh->bpr = bpr;
+        sh->pixbytes = pixbytes;
+        sh->fmt = fmt;
+        sh->dstrowbytes = vb->rowbytes;
+        memcpy(sh->clut, clut, sizeof sh->clut);
+        sh->sprite_had = false;
+    }
+    int spr0 = 0, spr1 = -1;
+    bool spr = unix_rtg_sprite_rows(monid, &spr0, &spr1);
+    int y0 = height, y1 = -1;
+    for (int y = 0; y < height; y++) {
+        const uae_u8 *src = srcbase + (size_t)y * bpr;
+        uae_u8 *shadow = sh->src.data() + (size_t)y * rowlen;
+        bool in_sprite = (spr && y >= spr0 && y <= spr1) ||
+            (sh->sprite_had && y >= sh->sprite_y0 && y <= sh->sprite_y1);
+        if (!full && !in_sprite && !memcmp(src, shadow, rowlen)) {
+            continue;
+        }
+        memcpy(shadow, src, rowlen);
+        unix_picasso_render_row(src, (uae_u32 *)(vb->bufmem + (size_t)y * vb->rowbytes), width,
+            pixbytes, fmt, clut, p96_rgbx16);
+        if (y < y0) y0 = y;
+        y1 = y;
+    }
+    sh->sprite_had = spr;
+    sh->sprite_y0 = spr0;
+    sh->sprite_y1 = spr1;
+    sh->valid = true;
+    if (!unix_rtg_dirty_known[monid] || unix_rtg_dirty_buf[monid] != vb->bufmem) {
+        unix_rtg_dirty_y0[monid] = 0;
+        unix_rtg_dirty_y1[monid] = height - 1;
+    }
+    unix_rtg_mark_dirty(monid, y0, y1);
+    unix_rtg_dirty_buf[monid] = vb->bufmem;
+    unix_rtg_dirty_known[monid] = true;
+    return true;
 }
 
 struct unix_rtg_render_job
@@ -1211,10 +1370,14 @@ static void unix_picasso_render(int monid)
         return;
     }
 
-    alloc_colors_picasso(8, 8, 8, 16, 8, 0, (RGBFTYPE)state->RGBFormat, p96_rgbx16);
+    if (unix_p96_table_fmt != state->RGBFormat) {
+        alloc_colors_picasso(8, 8, 8, 16, 8, 0, (RGBFTYPE)state->RGBFormat, p96_rgbx16);
+        unix_p96_table_fmt = state->RGBFormat;
+    }
     const unix_rtg_overlay_state *overlay = unix_rtg_get_overlay(monid);
     const uae_u8 *overlay_src = unix_picasso_overlay_source(overlay, bank);
     if (pvidinfo->splitypos >= 0 || overlay_src) {
+        unix_rtg_forget_dirty(monid);
         // Drain old frames before composing split screens or live overlay memory.
         if (unix_rtg_render_thread.joinable()) {
             unix_rtg_stop_render_thread();
@@ -1243,6 +1406,7 @@ static void unix_picasso_render(int monid)
             if (format != rowformat) {
                 format = rowformat;
                 alloc_colors_picasso(8, 8, 8, 16, 8, 0, format, p96_rgbx16);
+                unix_p96_table_fmt = format;
             }
             int bpp = unix_picasso_bytes_per_pixel(format);
             int pitch = state->BytesPerRow * bpp / srcpixbytes;
@@ -1284,8 +1448,15 @@ static void unix_picasso_render(int monid)
             }
         }
     }
-    unix_picasso_render_pixels(srcbase, state->Width, state->Height, state->BytesPerRow,
-        srcpixbytes, (RGBFTYPE)state->RGBFormat, pvidinfo->clut, vb->bufmem, vb->rowbytes);
+    if (!currprefs.rtg_multithread) {
+        bool full = !unix_rtg_render_has_output[monid] || pvidinfo->full_refresh;
+        unix_rtg_render_dirty(monid, srcbase, state->Width, state->Height, state->BytesPerRow,
+            srcpixbytes, (RGBFTYPE)state->RGBFormat, pvidinfo->clut, vb, full);
+    } else {
+        unix_rtg_forget_dirty(monid);
+        unix_picasso_render_pixels(srcbase, state->Width, state->Height, state->BytesPerRow,
+            srcpixbytes, (RGBFTYPE)state->RGBFormat, pvidinfo->clut, vb->bufmem, vb->rowbytes);
+    }
     unix_rtg_overlay_sprite(monid, (uae_u32 *)vb->bufmem, state->Width, state->Height, vb->rowbytes / sizeof(uae_u32));
     unix_rtg_render_has_output[monid] = true;
 }

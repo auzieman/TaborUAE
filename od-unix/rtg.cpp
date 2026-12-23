@@ -2157,6 +2157,22 @@ void picasso_trigger_vblank(void)
     }
 }
 
+/* Rows the hardware sprite covers now (for dirty-row RTG rendering). */
+bool unix_rtg_sprite_rows(int monid, int *y0, int *y1)
+{
+    if (monid < 0 || monid >= MAX_AMIGAMONITORS || !currprefs.rtg_hardwaresprite) {
+        return false;
+    }
+    unix_rtg_sprite_state *sprite = &unix_rtg_sprites[monid];
+    if (!sprite->enabled || !sprite->visible || !sprite->image_valid ||
+        sprite->width <= 0 || sprite->height <= 0) {
+        return false;
+    }
+    *y0 = sprite->y;
+    *y1 = sprite->y + sprite->height - 1;
+    return true;
+}
+
 void unix_rtg_overlay_sprite(int monid, uae_u32 *dst, int width, int height, int rowpixels)
 {
     if (monid < 0 || monid >= MAX_AMIGAMONITORS || !dst || width <= 0 || height <= 0 ||

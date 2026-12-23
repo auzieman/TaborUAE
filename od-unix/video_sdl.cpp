@@ -1384,11 +1384,72 @@ static void unix_gl_draw_texture(GLuint texture, const SDL_FRect &dst, bool shad
     }
 }
 
+extern bool unix_rtg_take_dirty_rows(const uae_u8 *pixels, int *y0, int *y1);
+
+/* RTG frames come with the rows changed since the last one: keep them in a
+   single texture and upload only those rows (nothing on an idle screen). */
+static GLuint s_gl_partial_tex;
+static const uae_u8 *s_gl_partial_pixels;
+static int s_gl_partial_w, s_gl_partial_h, s_gl_partial_rowbytes;
+static unsigned s_gl_st_frames, s_gl_st_skipped, s_gl_st_partial, s_gl_st_full;
+static unsigned long long s_gl_st_rows;
+
+static void unix_gl_upload_stats(bool full, int rows)
+{
+    s_gl_st_frames++;
+    if (rows == 0) s_gl_st_skipped++;
+    else if (full) s_gl_st_full++;
+    else s_gl_st_partial++;
+    s_gl_st_rows += rows;
+    if (s_gl_st_frames >= 250) {
+        write_log(_T("Unix GL upload: %u frames, %u unchanged, %u partial, %u full, %llu rows\n"),
+            s_gl_st_frames, s_gl_st_skipped, s_gl_st_partial, s_gl_st_full, s_gl_st_rows);
+        s_gl_st_frames = s_gl_st_skipped = s_gl_st_partial = s_gl_st_full = 0;
+        s_gl_st_rows = 0;
+    }
+}
+
 static bool unix_gl_upload_frame(const struct unix_video_frame *frame)
 {
     if (!unix_gl_ensure_textures(frame->width, frame->height, frame->pixbytes, frame->backbuffers)) {
         return false;
     }
+    int ry0 = 0, ry1 = frame->height - 1;
+    bool have_dirty = frame->pixbytes == 4 && frame->rowbytes % 4 == 0 &&
+        unix_rtg_take_dirty_rows(frame->pixels, &ry0, &ry1);
+    if (have_dirty && !s_gl_textures.empty()) {
+        s_texture_index = 0;
+        s_gl_texture = s_gl_textures[0];
+        bool same = s_gl_partial_tex == s_gl_texture && s_gl_partial_pixels == frame->pixels &&
+            s_gl_partial_w == frame->width && s_gl_partial_h == frame->height &&
+            s_gl_partial_rowbytes == frame->rowbytes;
+        if (!same) {
+            ry0 = 0;
+            ry1 = frame->height - 1;
+            s_gl_partial_tex = s_gl_texture;
+            s_gl_partial_pixels = frame->pixels;
+            s_gl_partial_w = frame->width;
+            s_gl_partial_h = frame->height;
+            s_gl_partial_rowbytes = frame->rowbytes;
+        }
+        if (ry0 < 0) ry0 = 0;
+        if (ry1 > frame->height - 1) ry1 = frame->height - 1;
+        if (ry0 > ry1) {
+            glBindTexture(GL_TEXTURE_2D, s_gl_texture);
+            unix_gl_upload_stats(false, 0);
+            return true;    /* unchanged: the texture already holds this frame */
+        }
+        unix_gl_upload_stats(ry0 == 0 && ry1 == frame->height - 1, ry1 - ry0 + 1);
+        glBindTexture(GL_TEXTURE_2D, s_gl_texture);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, frame->rowbytes / 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, ry0, frame->width, ry1 - ry0 + 1,
+            GL_BGRA, GL_ARGB32_TYPE, frame->pixels + (size_t)ry0 * frame->rowbytes);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        return true;
+    }
+    s_gl_partial_tex = 0;
+    unix_gl_upload_stats(true, frame->height);
     if (!s_gl_textures.empty()) {
         s_texture_index = (s_texture_index + 1) % (int)s_gl_textures.size();
         s_gl_texture = s_gl_textures[s_texture_index];
