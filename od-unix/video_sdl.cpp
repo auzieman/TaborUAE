@@ -1301,11 +1301,25 @@ static bool unix_gl_ensure_textures(int width, int height, int pixbytes, int bac
     return true;
 }
 
+/* Present skipping: when the frame had no changed rows and the status bar
+   is identical, nothing is drawn or swapped, so the compositor and X stay
+   idle too (an unchanged 1600x1200 window recomposited at 50 Hz cost
+   E + Xorg ~40% of a core on the A1222). */
+static bool s_gl_frame_unchanged;
+static bool s_gl_status_dirty = true;
+static std::vector<uae_u32> s_gl_status_prev;
+
 static bool unix_gl_ensure_status_texture(int width)
 {
     if (!s_gl_active || !update_status_pixels(width)) {
         return false;
     }
+    if (s_gl_status_texture && s_gl_status_prev == s_status_pixels) {
+        s_gl_status_dirty = false;
+        return true;
+    }
+    s_gl_status_prev = s_status_pixels;
+    s_gl_status_dirty = true;
     if (!s_gl_status_texture) {
         glGenTextures(1, &s_gl_status_texture);
         glBindTexture(GL_TEXTURE_2D, s_gl_status_texture);
@@ -1414,9 +1428,46 @@ static bool unix_gl_upload_frame(const struct unix_video_frame *frame)
     if (!unix_gl_ensure_textures(frame->width, frame->height, frame->pixbytes, frame->backbuffers)) {
         return false;
     }
+    s_gl_frame_unchanged = false;
     int ry0 = 0, ry1 = frame->height - 1;
     bool have_dirty = frame->pixbytes == 4 && frame->rowbytes % 4 == 0 &&
         unix_rtg_take_dirty_rows(frame->pixels, &ry0, &ry1);
+    if (!have_dirty && frame->pixbytes == 4 && frame->rowbytes % 4 == 0 && !getenv("UAE_GL_NODIFF")) {
+        /* Native chipset frames: find changed rows against the last upload.
+           memcmp stops at the first difference, so this costs a compare of
+           the unchanged rows only, cheaper than uploading them (Mesa copies
+           every uploaded byte with glibc memcpy, ~220 MB/s on e500). */
+        static std::vector<uae_u8> shadow;
+        static const uae_u8 *shadow_src;
+        static int shadow_w, shadow_h, shadow_rb;
+        size_t linebytes = (size_t)frame->width * 4;
+        bool same_geom = shadow_src == frame->pixels && shadow_w == frame->width &&
+            shadow_h == frame->height && shadow_rb == frame->rowbytes;
+        if (!same_geom) {
+            shadow.assign(linebytes * frame->height, 0);
+            shadow_src = frame->pixels;
+            shadow_w = frame->width;
+            shadow_h = frame->height;
+            shadow_rb = frame->rowbytes;
+        }
+        ry0 = frame->height;
+        ry1 = -1;
+        for (int y = 0; y < frame->height; y++) {
+            const uae_u8 *row = frame->pixels + (size_t)y * frame->rowbytes;
+            uae_u8 *sh = shadow.data() + (size_t)y * linebytes;
+            if (same_geom && !memcmp(row, sh, linebytes)) {
+                continue;
+            }
+            memcpy(sh, row, linebytes);
+            if (y < ry0) ry0 = y;
+            ry1 = y;
+        }
+        if (!same_geom) {
+            ry0 = 0;
+            ry1 = frame->height - 1;
+        }
+        have_dirty = true;
+    }
     if (have_dirty && !s_gl_textures.empty()) {
         s_texture_index = 0;
         s_gl_texture = s_gl_textures[0];
@@ -1436,6 +1487,7 @@ static bool unix_gl_upload_frame(const struct unix_video_frame *frame)
         if (ry1 > frame->height - 1) ry1 = frame->height - 1;
         if (ry0 > ry1) {
             glBindTexture(GL_TEXTURE_2D, s_gl_texture);
+            s_gl_frame_unchanged = true;
             unix_gl_upload_stats(false, 0);
             return true;    /* unchanged: the texture already holds this frame */
         }
@@ -1513,6 +1565,26 @@ static void unix_gl_present(const struct unix_video_frame *frame, const struct g
             scaler, shader_name ? shader_name : _T(""));
         logged_scaler = scaler;
     }
+    const bool have_status = unix_gl_ensure_status_texture(
+#ifdef WINUAE_UNIX_WITH_INTEGRATED_QT_UI
+        output_width
+#else
+        frame->width
+#endif
+        );
+    {
+        static int last_w, last_h;
+        static Uint64 last_ns;
+        Uint64 now = SDL_GetTicksNS();
+        if (s_gl_frame_unchanged && !s_gl_status_dirty && output_width == last_w &&
+            output_height == last_h && now - last_ns < 1000000000ull) {
+            return;
+        }
+        last_w = output_width;
+        last_h = output_height;
+        last_ns = now;
+    }
+    glBindTexture(GL_TEXTURE_2D, s_gl_texture);
     const bool bilinear = !scaler && filter && filter->gfx_filter_bilinear;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
         bilinear ? GL_LINEAR : GL_NEAREST);
@@ -1535,13 +1607,7 @@ static void unix_gl_present(const struct unix_video_frame *frame, const struct g
     unix_gl_draw_texture(s_gl_texture, layout.frame_dst, true, filter, frame->width, frame->height, scaler);
     glDisable(GL_SCISSOR_TEST);
 
-    if (unix_gl_ensure_status_texture(
-#ifdef WINUAE_UNIX_WITH_INTEGRATED_QT_UI
-        output_width
-#else
-        frame->width
-#endif
-        )) {
+    if (have_status) {
         unix_gl_draw_texture(s_gl_status_texture, layout.status_dst, false, NULL,
             s_status_width, statusbar_source_height());
     }

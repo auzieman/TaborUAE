@@ -82,6 +82,50 @@ static int g_hsync_line = 0;
 #define TRACING_ENABLED 1
 int log_filesys = 0;
 
+/* UAE_FSLAT=1: per-packet latency of the threaded filesystem, averaged
+   over 200 packets: CPU thread send -> worker pickup -> worker reply ->
+   Amiga interrupt handler -> next send. */
+#include <time.h>
+static int fslat_on = -1;
+static double fslat_t_send, fslat_t_pick, fslat_t_done, fslat_t_irq;
+static double fslat_sum[4];
+static int fslat_n;
+static double fslat_now(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+}
+static void fslat_mark(int what)
+{
+	if (fslat_on < 0)
+		fslat_on = getenv("UAE_FSLAT") != NULL;
+	if (!fslat_on)
+		return;
+	double t = fslat_now();
+	switch (what) {
+	case 0: /* send */
+		if (fslat_t_irq > 0 && fslat_t_done > 0 && fslat_t_pick > 0 && fslat_t_send > 0) {
+			fslat_sum[0] += fslat_t_pick - fslat_t_send;
+			fslat_sum[1] += fslat_t_done - fslat_t_pick;
+			fslat_sum[2] += fslat_t_irq - fslat_t_done;
+			fslat_sum[3] += t - fslat_t_irq;
+			if (++fslat_n == 200) {
+				write_log(_T("FSLAT us/packet: send->pickup %.0f, work %.0f, reply->irq %.0f, irq->next send %.0f\n"),
+					fslat_sum[0] / 200, fslat_sum[1] / 200, fslat_sum[2] / 200, fslat_sum[3] / 200);
+				fslat_n = 0;
+				fslat_sum[0] = fslat_sum[1] = fslat_sum[2] = fslat_sum[3] = 0;
+			}
+		}
+		fslat_t_send = t;
+		fslat_t_pick = fslat_t_done = fslat_t_irq = 0;
+		break;
+	case 1: fslat_t_pick = t; break;
+	case 2: fslat_t_done = t; break;
+	case 3: if (fslat_t_done > 0 && fslat_t_irq == 0) fslat_t_irq = t; break;
+	}
+}
+
 #define TRAPMD 1
 
 #if TRACING_ENABLED
@@ -7079,6 +7123,7 @@ static uae_u32 REGPARAM2 exter_int_helper(TrapContext *ctx)
 	}
 
 	if (n == 10) {
+		fslat_mark(3);
 		if (uae_sem_trywait(&singlethread_int_sem) != 0) {
 			/* Pretend it isn't for us. We might get it again later. */
 			do_uae_int_requested();
@@ -7332,6 +7377,7 @@ static int filesys_iteration(UnitInfo *ui)
 	pck = read_comm_pipe_u32_blocking(ui->unit_pipe);
 	msg = read_comm_pipe_u32_blocking(ui->unit_pipe);
 	morelocks = (uae_u32)read_comm_pipe_int_blocking(ui->unit_pipe);
+	fslat_mark(1);
 
 	if (ui->reset_state == FS_GO_DOWN) {
 		trap_background_set_complete(ctx);
@@ -7400,6 +7446,7 @@ static int filesys_iteration(UnitInfo *ui)
 		write_comm_pipe_int(ui->back_pipe, (int)md2[1].params[0], 0);
 
 	/* The message is sent by our interrupt handler, so make sure an interrupt happens. */
+	fslat_mark(2);
 	do_uae_int_requested();
 #if 0
 	uae_u32 v = trap_get_long(ctx, ui->self->locklist);
@@ -7483,6 +7530,7 @@ static uae_u32 REGPARAM2 filesys_handler(TrapContext *ctx)
 #endif
 
 		trap_set_background(ctx);
+		fslat_mark(0);
 		write_comm_pipe_pvoid(unit->ui.unit_pipe, ctx, 0);
 		write_comm_pipe_u32(unit->ui.unit_pipe, packet_addr, 0);
 		write_comm_pipe_u32(unit->ui.unit_pipe, message_addr, 0);

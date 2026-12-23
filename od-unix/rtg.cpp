@@ -2157,6 +2157,34 @@ void picasso_trigger_vblank(void)
     }
 }
 
+/* Hash of everything that changes how the hardware sprite looks. */
+uae_u32 unix_rtg_sprite_signature(int monid)
+{
+    if (monid < 0 || monid >= MAX_AMIGAMONITORS) {
+        return 0;
+    }
+    const unix_rtg_sprite_state *sp = &unix_rtg_sprites[monid];
+    uae_u32 h = 2166136261u;
+    auto mix = [&h](uae_u32 v) { h = (h ^ v) * 16777619u; };
+    mix(sp->enabled | (sp->visible << 1) | (sp->image_valid << 2) | (currprefs.rtg_hardwaresprite << 3));
+    mix((uae_u32)sp->x);
+    mix((uae_u32)sp->y);
+    mix((uae_u32)sp->width);
+    mix((uae_u32)sp->height);
+    for (int i = 0; i < 4; i++) {
+        mix(sp->colors[i]);
+    }
+    if (sp->image_valid && sp->width > 0 && sp->height > 0) {
+        for (int y = 0; y < sp->height && y < UNIX_RTG_CURSOR_MAXHEIGHT; y++) {
+            const uae_u8 *row = sp->pixels + y * UNIX_RTG_CURSOR_MAXWIDTH;
+            for (int x = 0; x < sp->width && x < UNIX_RTG_CURSOR_MAXWIDTH; x++) {
+                mix(row[x]);
+            }
+        }
+    }
+    return h;
+}
+
 /* Rows the hardware sprite covers now (for dirty-row RTG rendering). */
 bool unix_rtg_sprite_rows(int monid, int *y0, int *y1)
 {

@@ -43,6 +43,7 @@ extern void picasso_trigger_vblank(void);
 extern void inputdevice_handle_inputcode(void);
 extern void unix_rtg_overlay_sprite(int monid, uae_u32 *dst, int width, int height, int rowpixels);
 extern bool unix_rtg_sprite_rows(int monid, int *y0, int *y1);
+extern uae_u32 unix_rtg_sprite_signature(int monid);
 
 uae_u32 p96_rgbx16[65536];
 /* format p96_rgbx16 was last built for (-1: unknown) */
@@ -999,6 +1000,7 @@ struct unix_rtg_shadow_state
     bool sprite_had;
     int sprite_y0, sprite_y1;
     std::vector<uae_u8> pagedirty;
+    uae_u32 sprite_sig;
 };
 static unix_rtg_shadow_state unix_rtg_shadows[MAX_AMIGAMONITORS];
 static int unix_rtg_dirty_y0[MAX_AMIGAMONITORS] = { 0 };
@@ -1193,6 +1195,10 @@ static bool unix_rtg_render_dirty(int monid, const uae_u8 *srcbase, int width, i
     }
     int spr0 = 0, spr1 = -1;
     bool spr = unix_rtg_sprite_rows(monid, &spr0, &spr1);
+    /* sprite rows (old and new) need redrawing only when it changed */
+    uae_u32 sig = unix_rtg_sprite_signature(monid);
+    bool spr_changed = full || sig != sh->sprite_sig;
+    sh->sprite_sig = sig;
     int y0 = height, y1 = -1;
 #ifdef UNIX_RTG_WP
     /* dirty marks from before re-protecting decide what to look at */
@@ -1216,8 +1222,8 @@ static bool unix_rtg_render_dirty(int monid, const uae_u8 *srcbase, int width, i
     for (int y = 0; y < height; y++) {
         const uae_u8 *src = srcbase + (size_t)y * bpr;
         uae_u8 *shadow = sh->src.data() + (size_t)y * rowlen;
-        bool in_sprite = (spr && y >= spr0 && y <= spr1) ||
-            (sh->sprite_had && y >= sh->sprite_y0 && y <= sh->sprite_y1);
+        bool in_sprite = spr_changed && ((spr && y >= spr0 && y <= spr1) ||
+            (sh->sprite_had && y >= sh->sprite_y0 && y <= sh->sprite_y1));
 #ifdef UNIX_RTG_WP
         if (wp && !full && !in_sprite) {
             uintptr_t a = ((uintptr_t)src - unix_rtg_wp_start) / unix_rtg_wp_pagesize;
