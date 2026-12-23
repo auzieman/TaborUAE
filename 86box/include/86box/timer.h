@@ -1,12 +1,20 @@
 #ifndef _TIMER_H_
 #define _TIMER_H_
 
+#if defined(__SIZEOF_INT128__) || defined(_MSC_VER)
 #ifndef int128_t
 #define int128_t __int128
 #endif
 
 #ifndef uint128_t
 #define uint128_t unsigned __int128
+#endif
+#define TIMER_HAVE_INT128 1
+#else
+/* 32-bit hosts (PowerPC e500, ARM32) have no 128-bit integers: the 32:32
+   remaining time is computed in 64 bits and saturates, which covers every
+   timer period (at most MAX_USEC64, 1 s) with room to spare. */
+#define uint128_t uint64_t
 #endif
 
 extern uint64_t tsc;
@@ -147,11 +155,28 @@ timer_get_ts_int(pc_timer_t *timer)
 
 /*Return remaining time before timer expires, in us. If the timer has already
   expired then return 0*/
+#ifndef TIMER_HAVE_INT128
+/* (ts_integer:ts_frac - tsc:0) in 32:32, 0 if expired, saturating */
+static __inline uint64_t
+timer_remaining_32_32(pc_timer_t *timer)
+{
+    int64_t whole = (int64_t) (timer->ts_integer - tsc);
+    if (whole < 0)
+        return 0;
+    if ((uint64_t) whole >= (1ULL << 32))
+        return UINT64_MAX;
+    return ((uint64_t) whole << 32) | timer->ts_frac;
+}
+#endif
+
 static __inline uint64_t
 timer_get_remaining_us(pc_timer_t *timer)
 {
     if (timer->flags & TIMER_ENABLED) {
-#ifdef UAE
+#ifndef TIMER_HAVE_INT128
+        uint64_t remaining = timer_remaining_32_32(timer);
+        return TIMER_USEC ? remaining / TIMER_USEC : 0;
+#elif defined(UAE)
         /* MSVC's 128-bit integer classes only convert explicitly */
         int128_t remaining = (int128_t) ((((uint128_t)timer->ts_integer << 32) | timer->ts_frac) - ((uint128_t)tsc << 32));
 
@@ -176,7 +201,9 @@ static __inline uint128_t
 timer_get_remaining_u64(pc_timer_t *timer)
 {
     if (timer->flags & TIMER_ENABLED) {
-#ifdef UAE
+#ifndef TIMER_HAVE_INT128
+        return timer_remaining_32_32(timer);
+#elif defined(UAE)
         int128_t remaining = (int128_t) ((((uint128_t)timer->ts_integer << 32) | timer->ts_frac) - ((uint128_t)tsc << 32));
 
         if (remaining < 0)
