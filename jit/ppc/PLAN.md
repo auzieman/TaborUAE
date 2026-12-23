@@ -74,3 +74,28 @@ interpreted 68040 saturates one core and runs far below real time.
     cycles at 1.2 GHz)
   - FS-UAE 3.1.66, same disk, drawn to Xvfb: 2.70 M/s (not comparable:
     it cannot run headless)
+
+### Phase 1 (2026-12-22)
+
+- **Skeleton backend** (41b144f04): `jit/ppc/` support layer from the
+  ARM one; raw layer on `codegen_ppc.h` (dispatcher frame with
+  stmw/lmw, far jump sites rewritten to a direct `b` when in range,
+  CR0-based countdown and cache-miss checks); the midfunc subset the
+  support layer needs (natmem access without byte swaps); the ARM
+  opcode tables with NULL handlers, so every block calls the
+  interpreter per instruction through the JIT dispatcher.
+- **Big-endian / non-ARM fixes it needed:** `DO_GET_OPCODE` must not
+  swap (compiled blocks called the handler of the byte-swapped opcode,
+  `714e` for `4e71`); `NATMEM_NO_JIT_DIRECT` was set for every Unix host
+  but ARM64/x86-64, and the JIT's PC handling needs natmem (wrong
+  `regs.pc`, "opcode fetch from non-existing address" halt). Direct
+  access is on for 32-bit PPC Linux; compiled memory access in phase 2
+  needs a fault handler first.
+- **Smoke test** under `qemu-ppc -cpu e500v2` on the R730
+  (`qtest/qrun.sh`, headless, SDL dummy audio): Kickstart 3.1 boots
+  through the JIT dispatcher, the benchmark boot block runs to its
+  ILLEGAL marker at `00C0D00E`, same as the interpreter. QEMU is far
+  too slow for timing; the JIT-on run is slower than the interpreter
+  there, as expected while nothing is compiled.
+- **Open:** board timing of the phase 1 build (expected: at or a little
+  below the interpreter, since there is only dispatch overhead).
