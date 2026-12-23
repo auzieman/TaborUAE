@@ -49,3 +49,28 @@ interpreted 68040 saturates one core and runs far below real time.
 - Interpreter stays the reference; any instruction the JIT cannot do
   falls back, never guesses.
 - Every phase lands with its benchmark numbers in this file.
+
+## Results
+
+### Phase 0 (2026-12-22)
+
+- **Cross build:** FS-UAE main for powerpcspe on the R730 (SDK gcc 14.2,
+  apt-resolved lane sysroot, SDL3 3.4.20 X11/GL/Pulse/ALSA in a prefix),
+  `WINUAE_UNIX_WITH_JIT=OFF`. Off for now: Qt UI, Lua, CAPS,
+  FloppyBridge, CHD (needs libFLAC), PPC accelerator (needs the QEMU
+  plugin).
+- **Ports needed for a big-endian host** (this commit and deae9cf58):
+  `od-unix/machdep/maccess.h` byte-swapped every Amiga memory access
+  unconditionally, so Kickstart ran byte-swapped code (B-Trap FC33).
+  `86box` timer.h needed `__int128`, and `statusline` referenced
+  `ppc_state` without `WITH_PPC`.
+- **Benchmark:** `bench/mkbench.py` (bootable ADF, 7-instruction loop,
+  ILLEGAL marker), `bench/bench-headless.sh` (`headless=yes`; display
+  and GL are excluded).
+- **Interpreter, A1200 68020, `cpu_speed=max`:**
+  - memory cycle-exact (the A1200 default): **1.17 M 68k instr/s**
+    (854 ns each)
+  - not cycle-exact: **5.27 M 68k instr/s** (190 ns each, about 228 host
+    cycles at 1.2 GHz)
+  - FS-UAE 3.1.66, same disk, drawn to Xvfb: 2.70 M/s (not comparable:
+    it cannot run headless)

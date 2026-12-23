@@ -23,25 +23,39 @@ static inline uae_u8 do_get_mem_byte(uae_u8 *a)
     return *a;
 }
 
+/* Amiga memory is big-endian. On a little-endian host (x86, ARM) every
+   word/long access swaps; on a big-endian host (PowerPC: the AmigaOne
+   A1222, Power Macs) host order already is Amiga order, as FS-UAE 3's
+   machdep/ppc/maccess.h did. */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define UAE_MEM_SWAP16(v) (v)
+#define UAE_MEM_SWAP32(v) (v)
+#define UAE_MEM_SWAP64(v) (v)
+#else
+#define UAE_MEM_SWAP16(v) uae_bswap16(v)
+#define UAE_MEM_SWAP32(v) uae_bswap32(v)
+#define UAE_MEM_SWAP64(v) uae_bswap64(v)
+#endif
+
 static inline uae_u16 do_get_mem_word(uae_u16 *a)
 {
     uae_u16 v;
     __builtin_memcpy(&v, a, sizeof(v));
-    return uae_bswap16(v);
+    return UAE_MEM_SWAP16(v);
 }
 
 static inline uae_u32 do_get_mem_long(uae_u32 *a)
 {
     uae_u32 v;
     __builtin_memcpy(&v, a, sizeof(v));
-    return uae_bswap32(v);
+    return UAE_MEM_SWAP32(v);
 }
 
 static inline uae_u64 do_get_mem_quad(uae_u64 *a)
 {
     uae_u64 v;
     __builtin_memcpy(&v, a, sizeof(v));
-    return uae_bswap64(v);
+    return UAE_MEM_SWAP64(v);
 }
 
 static inline void do_put_mem_byte(uae_u8 *a, uae_u8 v)
@@ -51,19 +65,19 @@ static inline void do_put_mem_byte(uae_u8 *a, uae_u8 v)
 
 static inline void do_put_mem_word(uae_u16 *a, uae_u16 v)
 {
-    v = uae_bswap16(v);
+    v = UAE_MEM_SWAP16(v);
     __builtin_memcpy(a, &v, sizeof(v));
 }
 
 static inline void do_put_mem_long(uae_u32 *a, uae_u32 v)
 {
-    v = uae_bswap32(v);
+    v = UAE_MEM_SWAP32(v);
     __builtin_memcpy(a, &v, sizeof(v));
 }
 
 static inline void do_put_mem_quad(uae_u64 *a, uae_u64 v)
 {
-    v = uae_bswap64(v);
+    v = UAE_MEM_SWAP64(v);
     __builtin_memcpy(a, &v, sizeof(v));
 }
 
