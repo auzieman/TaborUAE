@@ -10,7 +10,11 @@ $180000 + 2 * (D7 & $7FFF), so UAE's "Illegal instruction: 4afc at ..."
 log line carries 15 bits of the checksum. Run once with cachesize=0 and
 once with the JIT: the two addresses must match.
 
-    usage: mkselftest.py OUT.adf [GROUP NGROUPS]
+    usage: mkselftest.py [--mem] OUT.adf [GROUP NGROUPS]
+
+--mem tests memory operands, address-register forms, bitfields and
+immediates instead (buffer at $100000; too big for one boot block, so
+always give GROUP NGROUPS, e.g. 0 3, 1 3, 2 3).
 
 With GROUP/NGROUPS only that slice of the instruction list is tested
 (for finding which instruction differs).
@@ -92,6 +96,73 @@ def ops():
     return out
 
 
+def mem_ops():
+    """Memory operands and address-register forms. Before each one the
+    fold routine sets a0 = a1 = buffer, (a1) = d4, 4(a1) = d5, a3 = d5,
+    d3 = d4; it folds (a1), 4(a1), a0 and a3 afterwards."""
+    L8 = [0x41E8, 0x0008]                   # lea 8(a0),a0
+    return [
+        ("add.l (a0),d0", [0xD090]), ("add.l d0,(a0)", [0xD190]),
+        ("add.w d1,(a0)+", [0xD358]), ("add.l 4(a0),d0", [0xD0A8, 4]),
+        ("sub.b d1,4(a0)", [0x9328, 4]), ("and.w (a0)+,d0", [0xC058]),
+        ("or.l d1,(a0)", [0x8390]), ("eor.w d1,4(a0)", [0xB368, 4]),
+        ("cmp.l (a0)+,d0", [0xB098]), ("cmpm.l (a0)+,(a0)+", [0xB188]),
+        ("add.l idx", [0x7604, 0xD0B0, 0x3800]),        # moveq #4,d3; add.l 0(a0,d3.l),d0
+        ("add.l idx*2", [0x7602, 0xD0B0, 0x3A00]),      # 0(a0,d3.l*2)
+        ("move.w idx.w*4", [0x7601, 0x3030, 0x3400]),   # move.w 0(a0,d3.w*4),d0
+        ("addq.l (a0)", [0x5290]), ("subq.w 4(a0)", [0x5768, 4]),
+        ("addq.w a0", [0x5248]), ("subq.l a3", [0x518B]), ("subq.w a3", [0x534B]),
+        ("st (a0)", [0x50D0]), ("sne 4(a0)", [0x56E8, 4]), ("scs (a0)+", [0x55D8]),
+        ("tst.l (a0)+", [0x4A98]), ("tst.b 4(a0)", [0x4A28, 4]),
+        ("clr.w (a0)", [0x4250]), ("clr.l (a0)+", [0x4298]),
+        ("neg.l (a0)", [0x4490]), ("not.b 4(a0)", [0x4628, 4]),
+        ("negx.w (a0)", [0x4050]),
+        ("cmpa.w (a0),a3", [0xB6D0]), ("adda.w (a0),a3", [0xD6D0]),
+        ("suba.l 4(a0),a3", [0x97E8, 4]), ("adda.l d1,a3", [0xD7C1]),
+        ("cmpa.l a3,a0", [0xB1CB]),
+        ("lea idx", [0x47F0, 0x3004]), ("lea d16", [0x47E8, 0x7FF0]),
+        ("pea", [0x4850, 0x265F]),                      # pea (a0); move.l (sp)+,a3
+        ("move.l (a0),d0", [0x2010]), ("move.w d1,(a0)+", [0x30C1]),
+        ("move.b 4(a0),(a0)", [0x10A8, 4]), ("move.l (a0)+,(a0)+", [0x20D8]),
+        ("movea.w (a0),a3", [0x3650]), ("movea.l 4(a0),a3", [0x2668, 4]),
+        ("move.l -(a0)", L8 + [0x2020]),
+        ("move.l d0,-(a0)", L8 + [0x2100]),
+        ("movem.w (a0),d0/d1", [0x4C90, 0x0003]),
+        ("movem.l (a0)+,d0/d1", [0x4CD8, 0x0003]),
+        ("movem.l d0/d1,(a0)", [0x48D0, 0x0003]),
+        ("movem.l d0/d1,-(a0)", L8 + [0x48E0, 0xC000]),
+        ("movem.w d1/a3,4(a0)", [0x48A8, 0x0802, 4]),
+        ("link/unlk", [0x4E53, 0xFFF8, 0x2741, 0xFFFC, 0x202B, 0xFFFC, 0x4E5B]),
+        ("mulu.w (a0),d0", [0xC0D0]), ("muls.w 6(a0),d1", [0xC3E8, 6]),
+        ("divu.w 6(a0),d0", [0x80E8, 6]),
+        ("mulu.l (a0),d0", [0x4C10, 0x0000]), ("muls.l 4(a0),d3:d0", [0x4C28, 0x0C03, 4]),
+        ("btst #3,(a0)", [0x0810, 3]), ("bset d1,(a0)", [0x03D0]),
+        ("bchg #9,4(a0)", [0x0868, 9, 4]), ("bclr d0,(a0)+", [0x0198]),
+        ("btst #33,d0", [0x0800, 33]), ("bset #31,d1", [0x08C1, 31]),
+        ("asl.w (a0)", [0xE1D0]), ("lsr.w 4(a0)", [0xE2E8, 4]),
+        ("ror.w (a0)", [0xE6D0]), ("asr.w (a0)+", [0xE0D8]), ("rol.w (a0)", [0xE7D0]),
+        ("addx.l -(a0),-(a0)", L8 + [0xD188]), ("subx.w -(a0),-(a0)", L8 + [0x9148]),
+        ("addx.b d1,d0", [0xD101]),
+        ("bfextu d0{4:12},d3", [0xE9C0, 0x310C]), ("bfexts d0{d1:8},d3", [0xEBC0, 0x3848]),
+        ("bfffo d1{0:32},d3", [0xEDC1, 0x3000]), ("bftst d0{28:8}", [0xE8C0, 0x0708]),
+        ("bfchg d0{30:4}", [0xEAC0, 0x0784]), ("bfclr d1{d3:5}", [0xECC1, 0x08C5]),
+        ("bfset d0{1:1}", [0xEEC0, 0x0041]),
+        ("bfextu (a0){12:16},d3", [0xE9D0, 0x3310]), ("bfexts 4(a0){3:7},d0", [0xEBE8, 0x00C7, 4]),
+        ("bfchg (a0){5:9}", [0xEAD0, 0x0149]), ("bfffo (a0){5:20},d3", [0xEDD0, 0x3154]),
+        ("exg d0,d1", [0xC141]), ("exg d1,a3", [0xC38B]), ("exg a0,a3", [0xC14B]),
+        ("moveq", [0x70FF]),
+        ("cmpi.l", [0x0C80, 0x8000, 0x0000]), ("addi.w", [0x0640, 0x7FFF]),
+        ("subi.l", [0x0480, 0x0000, 0x0001]), ("andi.b", [0x0200, 0x00F0]),
+        ("ori.w (a0)", [0x0050, 0x8001]), ("eori.l (a0)", [0x0A90, 0xFFFF, 0x0000]),
+        ("cmpi.b 4(a0)", [0x0C28, 0x007F, 4]), ("addi.l (a0)+", [0x0698, 0x7FFF, 0xFFFF]),
+        ("subi.w 4(a0)", [0x0468, 0x8000, 4]),
+        ("tst.w a3", [0x4A4B]), ("cmp.w a3,d0", [0xB04B]),
+        ("bra.w", [0x6000, 0x0004, 0x5280]), ("bne.w", [0x6600, 0x0004, 0x5280]),
+        ("bcs.l", [0x65FF, 0x0000, 0x0006, 0x5280]),
+        ("dbra mem loop", [0x7202, 0x5290, 0x51C9, 0xFFFC]),  # moveq #2,d1; addq.l #1,(a0); dbf d1
+    ]
+
+
 FOLD = [
     0x42C2,     # move ccr,d2
     0xB187,     # eor.l  d0,d7
@@ -107,11 +178,43 @@ FOLD = [
 ]
 
 
+FOLD_MEM = [
+    0x42C2,     # move ccr,d2
+    0xB187,     # eor.l  d0,d7
+    0xEB9F,     # rol.l  #5,d7
+    0xDE82,     # add.l  d2,d7
+    0xB387,     # eor.l  d1,d7
+    0xDE83,     # add.l  d3,d7
+    0xDE88,     # add.l  a0,d7
+    0xE79F,     # rol.l  #3,d7
+    0xDE8B,     # add.l  a3,d7
+    0x2411,     # move.l (a1),d2
+    0xB587,     # eor.l  d2,d7
+    0x2429, 4,  # move.l 4(a1),d2
+    0xDE82,     # add.l  d2,d7
+    0xEB9F,     # rol.l  #5,d7
+    0x2004,     # move.l d4,d0
+    0x2205,     # move.l d5,d1
+    0x2604,     # move.l d4,d3
+    0x2049,     # move.l a1,a0
+    0x2645,     # move.l d5,a3
+    0x2284,     # move.l d4,(a1)
+    0x2345, 4,  # move.l d5,4(a1)
+    0x44C7,     # move   d7,ccr
+    0x4E75,     # rts
+]
+
+
 def main():
-    out = sys.argv[1]
-    sel = ops()
-    if len(sys.argv) > 3:
-        g, n = int(sys.argv[2]), int(sys.argv[3])
+    args = sys.argv[1:]
+    mem = "--mem" in args
+    if mem:
+        args.remove("--mem")
+    out = args[0]
+    sel = mem_ops() if mem else ops()
+    fold = FOLD_MEM if mem else FOLD
+    if len(args) > 2:
+        g, n = int(args[1]), int(args[2])
         k = (len(sel) + n - 1) // n
         sel = sel[g * k:(g + 1) * k]
     base = 12                                   # boot block code offset
@@ -122,10 +225,12 @@ def main():
 
     w += [0x6000, 0]                            # bra.w main
     fold_at = here()
-    w += FOLD
+    w += fold
     main_at = here()
     w[1] = main_at - (base + 2)
     w += [0x7E00]                               # moveq #0,d7
+    if mem:
+        w += [0x43F9, 0x0010, 0x0000]           # lea $100000,a1
     w += [0x49FA, 0]                            # lea fold(pc),a4
     w[-1] = (fold_at - (here() - 2)) & 0xFFFF
     w += [0x45FA, 0]                            # lea table(pc),a2 (patched)
