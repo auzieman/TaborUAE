@@ -95,6 +95,8 @@ enum {
 #define PPC_SUBF_(rt, ra, rb)   emit_long(PPC_XO(31, rt, ra, rb, 0, 40, 1))
 #define PPC_SUBFC(rt, ra, rb)   emit_long(PPC_XO(31, rt, ra, rb, 0, 8, 0))
 #define PPC_SUBFE(rt, ra, rb)   emit_long(PPC_XO(31, rt, ra, rb, 0, 136, 0))
+#define PPC_ADDEO(rt, ra, rb)   emit_long(PPC_XO(31, rt, ra, rb, 1, 138, 0))    /* addeo */
+#define PPC_SUBFEO(rt, ra, rb)  emit_long(PPC_XO(31, rt, ra, rb, 1, 136, 0))    /* subfeo: rt = rb - ra - 1 + CA */
 #define PPC_SUBFCO_(rt, ra, rb) emit_long(PPC_XO(31, rt, ra, rb, 1, 8, 1))     /* subfco. */
 #define PPC_NEG(rt, ra)         emit_long(PPC_XO(31, rt, ra, 0, 0, 104, 0))
 #define PPC_MULLW(rt, ra, rb)   emit_long(PPC_XO(31, rt, ra, rb, 0, 235, 0))
@@ -187,6 +189,17 @@ enum {
 #define PPC_MTXER(rs)           PPC_MTSPR(PPC_SPR_XER, rs)
 #define PPC_MFCR(rt)            emit_long(PPC_X(31, rt, 0, 0, 19, 0))
 #define PPC_MTCRF(fxm, rs)      emit_long((uae_u32) ((31 << 26) | (((rs) & 31) << 21) | (((fxm) & 255) << 12) | (144 << 1)))
+/* condition register logic: bt = ba op bb (CR bit numbers 0..31) */
+#define PPC_CRAND(bt, ba, bb)   emit_long(PPC_XL(19, bt, ba, bb, 257, 0))
+#define PPC_CRANDC(bt, ba, bb)  emit_long(PPC_XL(19, bt, ba, bb, 129, 0))
+#define PPC_CROR(bt, ba, bb)    emit_long(PPC_XL(19, bt, ba, bb, 449, 0))
+#define PPC_CRORC(bt, ba, bb)   emit_long(PPC_XL(19, bt, ba, bb, 417, 0))
+#define PPC_CRXOR(bt, ba, bb)   emit_long(PPC_XL(19, bt, ba, bb, 193, 0))
+#define PPC_CRNOR(bt, ba, bb)   emit_long(PPC_XL(19, bt, ba, bb, 33, 0))
+#define PPC_CREQV(bt, ba, bb)   emit_long(PPC_XL(19, bt, ba, bb, 289, 0))
+#define PPC_CRNOT(bt, ba)       PPC_CRNOR(bt, ba, ba)
+#define PPC_CRCLR(bt)           PPC_CRXOR(bt, bt, bt)
+#define PPC_CRSET(bt)           PPC_CREQV(bt, bt, bt)
 #define PPC_SYNC()              emit_long(PPC_X(31, 0, 0, 0, 598, 0))
 #define PPC_ISYNC()             emit_long(PPC_XL(19, 0, 0, 0, 150, 0))
 #define PPC_DCBST(ra, rb)       emit_long(PPC_X(31, 0, ra, rb, 54, 0))

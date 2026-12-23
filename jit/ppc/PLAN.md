@@ -99,3 +99,48 @@ interpreted 68040 saturates one core and runs far below real time.
   there, as expected while nothing is compiled.
 - **Open:** board timing of the phase 1 build (expected: at or a little
   below the interpreter, since there is only dispatch overhead).
+
+### Phase 2 (2026-12-23, in progress)
+
+- **Flags** live in cr0/cr1: N = cr0.lt, Z = cr0.eq (record forms),
+  V = cr1.gt, C = cr1.eq from XER (OV, CA) via `mfxer; rotlwi 28;
+  mtcrf 0x40`. `mcrxr` exists on e500v2 but is slower (board probe:
+  addco. 1.7 ns, +mcrxr 9.3 ns, +mfxer/mtcrf 5.9 ns per op). The CR image
+  is the interpreter layout for 32-bit PPC (`od-unix/machdep/m68k.h`:
+  N 31, Z 29, V 26, C 25), so flags go to memory with one `mfcr`.
+  Subtract leaves C inverted (CA = no borrow), handled with
+  `flags_carry_inverted` as on ARM. Compound conditions fold into cr7.lt
+  with one CR op, so every Bcc is a single `bc`.
+- **Handlers:** `jit/arm/compemu_arm.cpp` is reused as generated;
+  `gen-tables.py` keeps a handler only when all its mid-level functions
+  exist in `compemu_midfunc_ppc*.cpp`, everything else stays NULL and runs
+  in the interpreter. Coverage: 3013 of 3052 handlers. Missing: bitfield
+  inserts (BFINS), ROXL/ROXR, ORI/ANDI/EORI to CCR.
+- **Byte/word ops** run on operands shifted to the top of the register so
+  the host flags are the 68k ones; ADDX fills the source's low bits with
+  ones so the carry-in at bit 0 reaches the field.
+- **Natmem faults:** SIGSEGV/SIGBUS handler decodes the faulting
+  `lbz/lhz/lha/lwz/stb/sth/stw` (D- and X-form), emulates it through the
+  memory banks, steps over it and invalidates the block, which is then
+  recompiled with banked access (ARM64 scheme). 769 MB reserved, PROT_NONE.
+- **Spill/reload** use r0 (index register) and r12 as temps, never
+  REG_WORK1-3, since midfuncs allocate registers while holding values there.
+- **Tests:** `bench/mkselftest.py` builds a boot block that runs 140
+  integer instructions over 12 edge-case operand pairs with pseudo-random
+  CCR in, folds results and CCR into a checksum and halts on ILLEGAL at
+  `$180000 + 2 * (sum & $7fff)`. Interpreter and JIT must halt at the same
+  address.
+- 644-handler build (branches, LEA/PEA, jumps; no integer ops yet) boots
+  to the bench marker at `00C0D00E` under qemu-ppc (1445 s); the
+  2877-handler build too (1420 s).
+- **Self-test passes** (3016 handlers, qemu-ppc, 68020): interpreter and
+  JIT both halt at `001895AE`; also per group of 12 and per instruction for
+  the MUL/DIV group. Bugs found by it: (1) division overflow / division
+  by zero leave "undefined" N/Z that WinUAE emulates per CPU model
+  (`newcpu_common.cpp`), now matched at compile time from
+  `currprefs.cpu_model`; (2) DIVL's remainder register must be
+  read-modify-write (unchanged on overflow); (3) the interpreter's
+  `COPY_CARRY` left V/Z/N bits above X in `regflags.x` with the CR layout,
+  but the JIT uses X as a carry-in, so it is masked to 0/1 for PPC.
+- Under qemu-ppc the JIT is slower than the interpreter (QEMU retranslates
+  every block of generated code); timing needs the board.

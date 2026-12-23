@@ -50,22 +50,32 @@ extern struct flag_struct regflags;
 #define SET_CZNV(X) (regflags.nzcv = (X))
 #define COPY_CARRY() (regflags.x = (regflags.nzcv >> FLAGBIT_C) & 1)
 #else
+/* compiler macros, not CPU_powerpc: this header must not depend on sysdeps.h */
+#if defined(__powerpc__) && !defined(__powerpc64__)
+/* The PPC JIT keeps the flags in cr0/cr1 (jit/ppc/codegen_ppc.cpp):
+   N = cr0.lt, Z = cr0.eq, V = cr1.gt, C = cr1.eq, stored with mfcr. */
+#define FLAGBIT_N 31
+#define FLAGBIT_Z 29
+#define FLAGBIT_C 25
+#define FLAGBIT_V 26
+#else
 #define FLAGBIT_N 15
 #define FLAGBIT_Z 14
 #define FLAGBIT_C 8
 #define FLAGBIT_V 0
+#endif
 #define FLAGBIT_X 0 /* The x86 JIT stores carry with SETcc. */
 
-#define FLAGVAL_N (1 << FLAGBIT_N)
-#define FLAGVAL_Z (1 << FLAGBIT_Z)
-#define FLAGVAL_C (1 << FLAGBIT_C)
-#define FLAGVAL_V (1 << FLAGBIT_V)
+#define FLAGVAL_N (1u << FLAGBIT_N)
+#define FLAGVAL_Z (1u << FLAGBIT_Z)
+#define FLAGVAL_C (1u << FLAGBIT_C)
+#define FLAGVAL_V (1u << FLAGBIT_V)
 #define FLAGVAL_X (1 << FLAGBIT_X)
 
 #define SET_ZFLG(y) (regflags.cznv = (regflags.cznv & ~FLAGVAL_Z) | (((y) ? 1 : 0) << FLAGBIT_Z))
 #define SET_CFLG(y) (regflags.cznv = (regflags.cznv & ~FLAGVAL_C) | (((y) ? 1 : 0) << FLAGBIT_C))
 #define SET_VFLG(y) (regflags.cznv = (regflags.cznv & ~FLAGVAL_V) | (((y) ? 1 : 0) << FLAGBIT_V))
-#define SET_NFLG(y) (regflags.cznv = (regflags.cznv & ~FLAGVAL_N) | (((y) ? 1 : 0) << FLAGBIT_N))
+#define SET_NFLG(y) (regflags.cznv = (regflags.cznv & ~FLAGVAL_N) | (((y) ? 1u : 0u) << FLAGBIT_N))
 #define SET_XFLG(y) (regflags.x = ((y) ? 1 : 0) << FLAGBIT_X)
 
 #define GET_ZFLG() ((regflags.cznv >> FLAGBIT_Z) & 1)
@@ -78,7 +88,12 @@ extern struct flag_struct regflags;
 #define GET_CZNV() (regflags.cznv)
 #define IOR_CZNV(X) (regflags.cznv |= (X))
 #define SET_CZNV(X) (regflags.cznv = (X))
+#if defined(__powerpc__) && !defined(__powerpc64__)
+/* X must be exactly 0/1: the JIT uses it as a carry-in (addic x,-1) */
+#define COPY_CARRY() (regflags.x = (regflags.cznv >> FLAGBIT_C) & 1)
+#else
 #define COPY_CARRY() (regflags.x = regflags.cznv >> (FLAGBIT_C - FLAGBIT_X))
+#endif
 #endif
 
 static inline int cctrue(int cc)

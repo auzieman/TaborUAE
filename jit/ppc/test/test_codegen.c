@@ -11,6 +11,19 @@ static void emit_long(uae_u32 v) { buf[pos++] = v >> 24; buf[pos++] = v >> 16; b
 int main(void)
 {
 	FILE *exp = fopen("expected.txt", "w");
+	T(PPC_CRAND(28, 0, 5),         "crand 4*cr7+lt,lt,4*cr1+gt");
+	T(PPC_CROR(28, 6, 2),          "cror 4*cr7+lt,4*cr1+eq,eq");
+	T(PPC_CRXOR(28, 0, 5),         "crxor 4*cr7+lt,lt,4*cr1+gt");
+	T(PPC_CRNOR(28, 6, 2),         "crnor 4*cr7+lt,4*cr1+eq,eq");
+	T(PPC_CREQV(28, 0, 5),         "creqv 4*cr7+lt,lt,4*cr1+gt");
+	T(PPC_CRNOT(6, 6),             "crnot 4*cr1+eq,4*cr1+eq");
+	T(PPC_CRCLR(5),                "crclr 4*cr1+gt");
+	T(PPC_MTCRF(0xc0, 0),          "mtcrf 192,r0");
+	T(PPC_ADDEO(3, 4, 5),          "addeo r3,r4,r5");
+	T(PPC_SUBFEO(3, 4, 5),         "subfeo r3,r4,r5");
+	T(PPC_SUBFC(3, 4, 5),          "subfc r3,r4,r5");
+	T(PPC_RLWNM(3, 4, 0, 0, 31),   "rotlw r3,r4,r0");
+	T(PPC_LWZX(3, 0, 0),           "lwzx r3,0,r0");
 	T(PPC_ADDI(3, 4, -1),          "addi r3,r4,-1");
 	T(PPC_LI(5, 1234),             "li r5,1234");
 	T(PPC_LIS(6, 0x1234),          "lis r6,4660");

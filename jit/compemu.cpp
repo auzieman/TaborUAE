@@ -5,5 +5,5 @@
     defined(__x86_64__) || defined(_M_IX86) || defined(_M_AMD64)
 #include "x86/compemu_x86.cpp"
 #elif defined(__powerpc__) && !defined(__powerpc64__)
-/* PowerPC: no compiled opcodes yet (gencomp_ppc, phase 2) */
+#include "ppc/compemu_ppc.cpp"
 #endif

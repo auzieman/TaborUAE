@@ -284,6 +284,7 @@ typedef struct {
 #define DECLARE_MIDFUNC(func) extern void func
 
 #include "compemu_midfunc_ppc.h"
+#include "compemu_midfunc_ppc2.h"
 
 #undef DECLARE_MIDFUNC
 
@@ -389,7 +390,8 @@ typedef fptype fpu_register;
 void jit_abort(const char *format,...);
 void jit_abort(const TCHAR *format,...);
 
-#if defined(CPU_AARCH64) || defined(__aarch64__) || defined(_M_ARM64) || defined(_M_ARM64EC)
+#if defined(CPU_AARCH64) || defined(__aarch64__) || defined(_M_ARM64) || defined(_M_ARM64EC) || \
+    (defined(__powerpc__) && !defined(__powerpc64__))
 #define JIT_HAS_BUS_ERROR_RECOVERY 1
 #if defined(_WIN32) && defined(D)
 #define WINUAE_RESTORE_D_AFTER_SETJMP

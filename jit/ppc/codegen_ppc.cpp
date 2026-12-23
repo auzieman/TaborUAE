@@ -84,14 +84,18 @@ STATIC_INLINE void LOAD_U32(int r, uae_u32 val)
 /* offset of a field in struct regstruct, for r31-relative access */
 #define REGS_OFFS(field) ((uintptr) &(field) - (uintptr) &regs)
 
-/* load/store a word at an offset from R_REGSTRUCT */
+/* load/store a word at an offset from R_REGSTRUCT. Spill and reload code
+   goes through here and must not touch REG_WORK1-3, which midfuncs may be
+   holding values in when they allocate a register: large offsets use r0
+   (as an index register, so r0's "literal 0" meaning as a base doesn't
+   apply). */
 STATIC_INLINE void ldr_regs(int r, uintptr idx)
 {
 	if (CHECK16(idx)) {
 		PPC_LWZ(r, idx, R_REGSTRUCT);
 	} else {
-		LOAD_U32(REG_WORK3, idx);
-		PPC_LWZX(r, R_REGSTRUCT, REG_WORK3);
+		LOAD_U32(PPC_R0, idx);
+		PPC_LWZX(r, R_REGSTRUCT, PPC_R0);
 	}
 }
 
@@ -100,8 +104,8 @@ STATIC_INLINE void str_regs(int r, uintptr idx)
 	if (CHECK16(idx)) {
 		PPC_STW(r, idx, R_REGSTRUCT);
 	} else {
-		LOAD_U32(REG_WORK3, idx);
-		PPC_STWX(r, R_REGSTRUCT, REG_WORK3);
+		LOAD_U32(PPC_R0, idx);
+		PPC_STWX(r, R_REGSTRUCT, PPC_R0);
 	}
 }
 
@@ -204,16 +208,55 @@ STATIC_INLINE void raw_pop_preserved_regs(void) {
 	PPC_ADDI(PPC_R1, PPC_R1, PPC_FRAME_SIZE);
 }
 
-/* 68k flags in host flags: not implemented yet (phase 2). Nothing reaches
-   these while no opcode is compiled. */
+/* 68k flags in host flags: N = cr0.lt, Z = cr0.eq, V = cr1.gt, C = cr1.eq.
+   Arithmetic gets N/Z from the record form and V/C from XER (OV, CA)
+   rotated into cr1, so the CR image of cr0/cr1 is the regflags.cznv
+   layout (od-unix/machdep/m68k.h: N 31, Z 29, V 26, C 25). cr7.lt is the
+   scratch bit for compound conditions. PPC carries like ARM (CA set =
+   no borrow on subtract), so flags_carry_inverted is handled the same way. */
+#define PPC_FLAG_N PPC_CRBIT(0, 0)
+#define PPC_FLAG_Z PPC_CRBIT(0, 2)
+#define PPC_FLAG_V PPC_CRBIT(1, 1)
+#define PPC_FLAG_C PPC_CRBIT(1, 2)
+#define PPC_FLAG_TMP PPC_CRBIT(7, 0)
+
+#define FIX_INVERTED_CARRY                  \
+	if (flags_carry_inverted) {             \
+		PPC_CRNOT(PPC_FLAG_C, PPC_FLAG_C);  \
+		flags_carry_inverted = false;       \
+	}
+
+/* XER SO/OV/CA (bits 0-2) -> cr1 bits 4-6, after an o-form carrying op */
+STATIC_INLINE void flags_vc_from_xer(void)
+{
+	PPC_MFXER(PPC_R0);
+	PPC_RLWINM(PPC_R0, PPC_R0, 28, 0, 31);
+	PPC_MTCRF(0x40, PPC_R0);
+}
+
+/* V and C cleared (logic ops, moves) */
+STATIC_INLINE void flags_vc_clear(void)
+{
+	PPC_CRCLR(PPC_FLAG_V);
+	PPC_CRCLR(PPC_FLAG_C);
+}
+
 STATIC_INLINE void raw_flags_to_reg(int r)
 {
-	jit_abort("PPC JIT: raw_flags_to_reg not implemented");
+	FIX_INVERTED_CARRY
+	PPC_MFCR(r);
+	PPC_RLWINM(r, r, 0, 0, 7);
+	str_regs(r, REGS_OFFS(regflags.cznv));
+
+	live.state[FLAGTMP].status = INMEM;
+	live.state[FLAGTMP].realreg = -1;
+	/* We just "evicted" FLAGTMP. */
+	live.nat[r].nholds = 0;
 }
 
 STATIC_INLINE void raw_reg_to_flags(int r)
 {
-	jit_abort("PPC JIT: raw_reg_to_flags not implemented");
+	PPC_MTCRF(0xc0, r);
 }
 
 //
@@ -262,8 +305,8 @@ LENDFUNC(NONE,WRITE,1,compemu_raw_set_pc_i,(IMPTR s))
 LOWFUNC(NONE,WRITE,2,compemu_raw_mov_l_mi,(MEMW d, IM32 s))
 {
 	/* d points always to memory in regs struct */
-	LOAD_U32(REG_WORK2, s);
-	str_regs(REG_WORK2, d - (uintptr) &regs);
+	LOAD_U32(REG_CALL, s);
+	str_regs(REG_CALL, d - (uintptr) &regs);
 }
 LENDFUNC(NONE,WRITE,2,compemu_raw_mov_l_mi,(MEMW d, IM32 s))
 
@@ -285,8 +328,8 @@ LOWFUNC(NONE,READ,2,compemu_raw_mov_l_rm,(W4 d, MEMR s))
 	if (s >= (uintptr) &regs && s < ((uintptr) &regs) + sizeof(struct regstruct)) {
 		ldr_regs(d, s - (uintptr) &regs);
 	} else {
-		LOAD_U32(REG_WORK1, s);
-		PPC_LWZ(d, 0, REG_WORK1);
+		LOAD_U32(PPC_R0, s);
+		PPC_LWZX(d, 0, PPC_R0);	/* ra = 0: EA = r0 */
 	}
 }
 LENDFUNC(NONE,READ,2,compemu_raw_mov_l_rm,(W4 d, MEMR s))
@@ -327,21 +370,54 @@ STATIC_INLINE void compemu_raw_call_r(RR4 r)
    caller through write_jmp_target(get_target() - 1, ...).  Only integer
    conditions after a native compare: compiled opcodes (and with them
    branch_cc) arrive in phase 2. */
-STATIC_INLINE void compemu_raw_jcc_l_oponly(int cc)
+/* 68k condition -> one CR bit, folding compound conditions into
+   PPC_FLAG_TMP. Returns the bit; *set says whether the condition holds
+   when the bit is set. */
+STATIC_INLINE int cc_to_crbit(int cc, bool *set)
 {
 	switch (cc) {
-		case NATIVE_CC_EQ: PPC_BC(PPC_BO_TRUE,  PPC_CR0_EQ, 0); break;
-		case NATIVE_CC_NE: PPC_BC(PPC_BO_FALSE, PPC_CR0_EQ, 0); break;
-		case NATIVE_CC_MI: PPC_BC(PPC_BO_TRUE,  PPC_CR0_LT, 0); break;
-		case NATIVE_CC_PL: PPC_BC(PPC_BO_FALSE, PPC_CR0_LT, 0); break;
-		case NATIVE_CC_LT: PPC_BC(PPC_BO_TRUE,  PPC_CR0_LT, 0); break;
-		case NATIVE_CC_GE: PPC_BC(PPC_BO_FALSE, PPC_CR0_LT, 0); break;
-		case NATIVE_CC_GT: PPC_BC(PPC_BO_TRUE,  PPC_CR0_GT, 0); break;
-		case NATIVE_CC_LE: PPC_BC(PPC_BO_FALSE, PPC_CR0_GT, 0); break;
+		case NATIVE_CC_EQ: *set = true;  return PPC_FLAG_Z;
+		case NATIVE_CC_NE: *set = false; return PPC_FLAG_Z;
+		case NATIVE_CC_CS: *set = true;  return PPC_FLAG_C;
+		case NATIVE_CC_CC: *set = false; return PPC_FLAG_C;
+		case NATIVE_CC_MI: *set = true;  return PPC_FLAG_N;
+		case NATIVE_CC_PL: *set = false; return PPC_FLAG_N;
+		case NATIVE_CC_VS: *set = true;  return PPC_FLAG_V;
+		case NATIVE_CC_VC: *set = false; return PPC_FLAG_V;
+		case NATIVE_CC_HI:	/* !C && !Z */
+			PPC_CROR(PPC_FLAG_TMP, PPC_FLAG_C, PPC_FLAG_Z);
+			*set = false; return PPC_FLAG_TMP;
+		case NATIVE_CC_LS:	/* C || Z */
+			PPC_CROR(PPC_FLAG_TMP, PPC_FLAG_C, PPC_FLAG_Z);
+			*set = true;  return PPC_FLAG_TMP;
+		case NATIVE_CC_GE:	/* N == V */
+			PPC_CRXOR(PPC_FLAG_TMP, PPC_FLAG_N, PPC_FLAG_V);
+			*set = false; return PPC_FLAG_TMP;
+		case NATIVE_CC_LT:	/* N != V */
+			PPC_CRXOR(PPC_FLAG_TMP, PPC_FLAG_N, PPC_FLAG_V);
+			*set = true;  return PPC_FLAG_TMP;
+		case NATIVE_CC_GT:	/* !Z && N == V */
+			PPC_CRXOR(PPC_FLAG_TMP, PPC_FLAG_N, PPC_FLAG_V);
+			PPC_CROR(PPC_FLAG_TMP, PPC_FLAG_TMP, PPC_FLAG_Z);
+			*set = false; return PPC_FLAG_TMP;
+		case NATIVE_CC_LE:	/* Z || N != V */
+			PPC_CRXOR(PPC_FLAG_TMP, PPC_FLAG_N, PPC_FLAG_V);
+			PPC_CROR(PPC_FLAG_TMP, PPC_FLAG_TMP, PPC_FLAG_Z);
+			*set = true;  return PPC_FLAG_TMP;
 		default:
-			jit_abort("PPC JIT: jcc condition %d not implemented", cc);
-			break;
+			jit_abort("PPC JIT: condition %d not implemented", cc);
+			return 0;
 	}
+}
+
+STATIC_INLINE void compemu_raw_jcc_l_oponly(int cc)
+{
+	bool set;
+	int bit;
+
+	FIX_INVERTED_CARRY
+	bit = cc_to_crbit(cc, &set);
+	PPC_BC(set ? PPC_BO_TRUE : PPC_BO_FALSE, bit, 0);
 	// emit of target into last branch will be done by caller
 }
 

@@ -450,9 +450,18 @@ MENDFUNC(2,sub_l_ri,(RW4 d, IM8 i))
 
 MIDFUNC(2,sub_w_ri,(RW2 d, IM8 i))
 {
-	// Used by compiled DBcc, which wants the native flags of the 16-bit
-	// subtract. Comes with the flag mapping in phase 2.
-	jit_abort("PPC JIT: sub_w_ri not implemented");
+	// Only DBRA uses this (i = 1), then branches on NATIVE_CC_CS: C must be
+	// the PPC carry of the 16-bit subtract (set = no borrow = loop again).
+	clobber_flags();
+
+	d = rmw(d);
+	PPC_SLWI(REG_WORK2, d, 16);
+	PPC_LIS(REG_WORK1, i & 0xff);
+	PPC_SUBFC(REG_WORK2, REG_WORK1, REG_WORK2);
+	PPC_RLWIMI(d, REG_WORK2, 16, 16, 31);
+	flags_vc_from_xer();
+	flags_carry_inverted = false;
+	unlock2(d);
 }
 MENDFUNC(2,sub_w_ri,(RW2 d, IM8 i))
 

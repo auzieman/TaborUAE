@@ -31,7 +31,7 @@
 #include "sysdeps.h"
 
 #include <math.h>
-#if defined(CPU_AARCH64) && !defined(_WIN32)
+#if (defined(CPU_AARCH64) || defined(CPU_powerpc)) && !defined(_WIN32)
 #include <sys/mman.h>
 #include <signal.h>
 #include <sys/ucontext.h>
@@ -1430,6 +1430,153 @@ static void install_arm64_jit_exception_handler(void)
 #endif
 #endif
 
+#if defined(CPU_powerpc) && !defined(CPU_64_BIT)
+/* Direct natmem accesses in compiled code fault on custom chip registers
+ * and other non-RAM banks. Emulate the faulting load/store through the
+ * memory banks, step over it, and invalidate the block so it is recompiled
+ * with banked accesses (special_mem), as the ARM64 handler does. */
+static struct sigaction ppc_jit_old_sigsegv;
+static struct sigaction ppc_jit_old_sigbus;
+static bool ppc_jit_handler_installed;
+
+static bool ppc_jit_pc(uintptr pc)
+{
+	return (compiled_code && pc >= (uintptr)compiled_code && pc < (uintptr)current_compile_p) ||
+		(popallspace && pc >= (uintptr)popallspace && pc < (uintptr)(popallspace + POPALLSPACE_SIZE));
+}
+
+static int delete_trigger(blockinfo* bi, void* pc)
+{
+	while (bi) {
+		if (bi->handler && (uae_u8*)bi->direct_handler <= pc && (uae_u8*)bi->nexthandler > pc) {
+			write_log(_T("JIT: Deleted trigger (%p < %p < %p) %p\n"),
+				bi->handler, pc, bi->nexthandler, bi->pc_p);
+			invalidate_block(bi);
+			raise_in_cl_list(bi);
+			set_special(0);
+			return 1;
+		}
+		bi = bi->next;
+	}
+	return 0;
+}
+
+/* gpr: the 32 saved GPRs, pc: the saved NIP. Returns true if execution can continue. */
+static bool handle_ppc_jit_fault(unsigned long *gpr, unsigned long *pc, uintptr fault_addr)
+{
+	if (!canbang || currprefs.cachesize == 0 || !natmem_offset)
+		return false;
+	const uintptr fault_pc = *pc;
+	if (!ppc_jit_pc(fault_pc))
+		return false;
+	const uaecptr amiga_addr = (uaecptr)(fault_addr - (uintptr)natmem_offset);
+
+	const uae_u32 insn = *(uae_u32*)fault_pc;
+	const int op = insn >> 26;
+	const int rt = (insn >> 21) & 31;
+	const int ra = (insn >> 16) & 31;
+	const int rb = (insn >> 11) & 31;
+	int size = 0;		/* 1, 2, 4 */
+	bool store = false, sign = false;
+	uintptr ea;
+
+	switch (op) {
+	case 32: size = 4; break;			/* lwz */
+	case 34: size = 1; break;			/* lbz */
+	case 40: size = 2; break;			/* lhz */
+	case 42: size = 2; sign = true; break;	/* lha */
+	case 36: size = 4; store = true; break;	/* stw */
+	case 38: size = 1; store = true; break;	/* stb */
+	case 44: size = 2; store = true; break;	/* sth */
+	case 31:
+		switch ((insn >> 1) & 0x3ff) {
+		case 23:  size = 4; break;			/* lwzx */
+		case 87:  size = 1; break;			/* lbzx */
+		case 279: size = 2; break;			/* lhzx */
+		case 343: size = 2; sign = true; break;	/* lhax */
+		case 151: size = 4; store = true; break;	/* stwx */
+		case 215: size = 1; store = true; break;	/* stbx */
+		case 407: size = 2; store = true; break;	/* sthx */
+		}
+		break;
+	}
+	if (!size) {
+		write_log(_T("JIT: PPC unhandled insn %08x at %p, fault=%p amiga=%08x\n"),
+			insn, (void*)fault_pc, (void*)fault_addr, amiga_addr);
+		return false;
+	}
+	if (op == 31)
+		ea = (ra ? gpr[ra] : 0) + gpr[rb];
+	else
+		ea = (ra ? gpr[ra] : 0) + (uae_s32)(uae_s16)(insn & 0xffff);
+	if (ea != fault_addr) {
+		write_log(_T("JIT: PPC EA mismatch fault=%p ea=%p insn=%08x\n"),
+			(void*)fault_addr, (void*)ea, insn);
+		return false;
+	}
+
+	/* big-endian host: bank values are used as is */
+	if (store) {
+		uae_u32 v = (uae_u32)gpr[rt];
+		if (size == 1)
+			put_byte_jit(amiga_addr, v & 0xff);
+		else if (size == 2)
+			put_word_jit(amiga_addr, v & 0xffff);
+		else
+			put_long_jit(amiga_addr, v);
+	} else {
+		uae_u32 v;
+		if (size == 1)
+			v = (uae_u8)get_byte_jit(amiga_addr);
+		else if (size == 2)
+			v = sign ? (uae_u32)(uae_s32)(uae_s16)get_word_jit(amiga_addr) : (uae_u16)get_word_jit(amiga_addr);
+		else
+			v = get_long_jit(amiga_addr);
+		gpr[rt] = v;
+	}
+
+	*pc += 4;
+	countdown = 0;
+	set_special(SPCFLAG_END_COMPILE);
+	if (!delete_trigger(active, (void*)fault_pc) && !delete_trigger(dormant, (void*)fault_pc))
+		set_special(0);
+	return true;
+}
+
+static void ppc_jit_signal_handler(int sig, siginfo_t *info, void *context)
+{
+	ucontext_t *uc = (ucontext_t *)context;
+	unsigned long *gregs = (unsigned long *)uc->uc_mcontext.uc_regs->gregs;
+	/* PT_R0..PT_R31 = 0..31, PT_NIP = 32 */
+	if (handle_ppc_jit_fault(gregs, &gregs[32], (uintptr)info->si_addr))
+		return;
+
+	struct sigaction *old = sig == SIGBUS ? &ppc_jit_old_sigbus : &ppc_jit_old_sigsegv;
+	if ((old->sa_flags & SA_SIGINFO) && old->sa_sigaction) {
+		old->sa_sigaction(sig, info, context);
+	} else if (old->sa_handler != SIG_DFL && old->sa_handler != SIG_IGN) {
+		old->sa_handler(sig);
+	} else {
+		signal(sig, SIG_DFL);
+	}
+}
+
+static void install_ppc_jit_exception_handler(void)
+{
+	if (ppc_jit_handler_installed)
+		return;
+	write_log(_T("JIT: Installing PPC SIGSEGV/SIGBUS handler\n"));
+	struct sigaction act;
+	memset(&act, 0, sizeof act);
+	act.sa_sigaction = ppc_jit_signal_handler;
+	sigemptyset(&act.sa_mask);
+	act.sa_flags = SA_SIGINFO | SA_NODEFER;
+	sigaction(SIGSEGV, &act, &ppc_jit_old_sigsegv);
+	sigaction(SIGBUS, &act, &ppc_jit_old_sigbus);
+	ppc_jit_handler_installed = true;
+}
+#endif
+
 static inline void create_jmpdep(blockinfo* bi, int i, uae_u32* jmpaddr, uintptr target)
 {
     blockinfo* tbi = get_blockinfo_addr((void*)target);
@@ -2548,6 +2695,7 @@ static void prepare_for_call_2(void)
 #endif
 
 #include "compemu_midfunc_ppc.cpp"
+#include "compemu_midfunc_ppc2.cpp"
 
 /********************************************************************
  * Support functions exposed to gencomp. CREATE time                *
@@ -2598,6 +2746,8 @@ void compiler_init(void)
 
 #if defined(CPU_AARCH64)
 	install_arm64_jit_exception_handler();
+#elif defined(CPU_powerpc) && !defined(CPU_64_BIT)
+	install_ppc_jit_exception_handler();
 #endif
 
     initialized = true;
