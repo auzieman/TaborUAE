@@ -100,7 +100,7 @@ interpreted 68040 saturates one core and runs far below real time.
 - **Open:** board timing of the phase 1 build (expected: at or a little
   below the interpreter, since there is only dispatch overhead).
 
-### Phase 2 (2026-12-23, in progress)
+### Phase 2 (2026-12-23)
 
 - **Flags** live in cr0/cr1: N = cr0.lt, Z = cr0.eq (record forms),
   V = cr1.gt, C = cr1.eq from XER (OV, CA) via `mfxer; rotlwi 28;
@@ -144,3 +144,10 @@ interpreted 68040 saturates one core and runs far below real time.
   but the JIT uses X as a carry-in, so it is masked to 0/1 for PPC.
 - Under qemu-ppc the JIT is slower than the interpreter (QEMU retranslates
   every block of generated code); timing needs the board.
+- **On the A1222** (e500v2 1.2 GHz, A1200/68020 config, headless): first
+  run hit SIGILL on valid code: `__builtin___clear_cache` compiles to a
+  bare `blr` for powerpc-linux-gnuspe, and qemu has no icache.
+  `flush_cpu_icache` now does dcbst/sync/icbi/isync per 32-byte line.
+  After that the self-test halts at `001895AE` with both. Bench loop:
+  interpreter 6.27 M instr/s (1M/21M runs), JIT ~90 M instr/s
+  (201M run, 19.2-19.7 s against 3.8 s for 1M): about 14x.

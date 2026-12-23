@@ -128,9 +128,24 @@ STATIC_INLINE void sub_cycles_cr0(int r, IM32 cycles)
 #define PPC_MTCTR_R12 0x7d8903a6
 #define PPC_BCTR_WORD 0x4e800420
 
+/* __builtin___clear_cache is a no-op for powerpc-linux-gnuspe (gcc 14),
+   and qemu does not model the icache, so this only shows on hardware:
+   SIGILL on freshly written code. Line size 32 = e500v2. */
+#define PPC_CACHE_LINE 32
+
 STATIC_INLINE void flush_cpu_icache(void *start, void *stop)
 {
-	__builtin___clear_cache((char *) start, (char *) stop);
+	uintptr_t a = (uintptr_t) start & ~(uintptr_t) (PPC_CACHE_LINE - 1);
+	uintptr_t e = (uintptr_t) stop;
+	uintptr_t p;
+	if (a >= e)
+		return;
+	for (p = a; p < e; p += PPC_CACHE_LINE)
+		__asm__ __volatile__ ("dcbst 0,%0" : : "r" (p) : "memory");
+	__asm__ __volatile__ ("sync" : : : "memory");
+	for (p = a; p < e; p += PPC_CACHE_LINE)
+		__asm__ __volatile__ ("icbi 0,%0" : : "r" (p) : "memory");
+	__asm__ __volatile__ ("sync; isync" : : : "memory");
 }
 
 /* Emit a far jump site to t (0: target written later); returns its address */
