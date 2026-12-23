@@ -91,11 +91,13 @@ static int unix_picasso_bytes_per_pixel(RGBFTYPE rgbfmt)
     }
 }
 
+/* Index for p96_rgbx16: alloc_colors_picasso() builds the table for a
+   little-endian load (it byte-swaps the big-endian R5G6B5/R5G5B5 formats,
+   not the PC ones), so load little-endian on every host. A native load on
+   big-endian PPC swapped every 16-bit RTG pixel (magenta/green icons). */
 static uae_u16 unix_picasso_load_host_u16(const uae_u8 *src)
 {
-    uae_u16 value;
-    memcpy(&value, src, sizeof value);
-    return value;
+    return (uae_u16)(src[0] | (src[1] << 8));
 }
 
 static void unix_init_colors(void)

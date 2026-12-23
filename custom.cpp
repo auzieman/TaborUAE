@@ -5407,8 +5407,14 @@ static void virtual_vsync_check(void)
 }
 
 // emulated hardware vsync
+#if defined(JIT) && defined(__powerpc__) && !defined(__powerpc64__)
+extern void jit_stats_frame(void);
+#endif
 static void vsync_handler_post(void)
 {
+#if defined(JIT) && defined(__powerpc__) && !defined(__powerpc64__)
+	jit_stats_frame();
+#endif
 	int monid = 0;
 	static frame_time_t prevtime;
 

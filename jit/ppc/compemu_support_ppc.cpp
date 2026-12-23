@@ -431,6 +431,32 @@ static void jit_st_top(int k, const char *what)
     memset(jit_st_pc[k], 0, sizeof jit_st_pc[k]);
 }
 
+#if defined(CPU_powerpc) && !defined(CPU_64_BIT)
+#include <pthread.h>
+static void jit_wd_frame(void);
+#endif
+/* once per second from vsync: catches guests looping in compiled code,
+   where nothing compiles and jit_stats_tick never runs */
+void jit_stats_frame(void)
+{
+    static int frames;
+    if (jit_st_on < 0)
+        jit_st_on = getenv("PPCJIT_STATS") != NULL;
+    if (jit_st_on <= 0)
+        return;
+#if defined(CPU_powerpc) && !defined(CPU_64_BIT)
+    jit_wd_frame();
+#endif
+    if (++frames % 50)
+        return;
+    write_log(_T("JITSTATS frame pc %08x sr %04x d %08x %08x %08x %08x %08x %08x %08x %08x\n"),
+        m68k_getpc(), regs.sr, m68k_dreg(regs, 0), m68k_dreg(regs, 1), m68k_dreg(regs, 2),
+        m68k_dreg(regs, 3), m68k_dreg(regs, 4), m68k_dreg(regs, 5), m68k_dreg(regs, 6), m68k_dreg(regs, 7));
+    write_log(_T("JITSTATS       a %08x %08x %08x %08x %08x %08x %08x %08x\n"),
+        m68k_areg(regs, 0), m68k_areg(regs, 1), m68k_areg(regs, 2), m68k_areg(regs, 3),
+        m68k_areg(regs, 4), m68k_areg(regs, 5), m68k_areg(regs, 6), m68k_areg(regs, 7));
+}
+
 static void jit_stats_tick(void)
 {
     struct timespec ts;
@@ -1647,6 +1673,131 @@ static void install_ppc_jit_exception_handler(void)
 	sigaction(SIGSEGV, &act, &ppc_jit_old_sigsegv);
 	sigaction(SIGBUS, &act, &ppc_jit_old_sigbus);
 	ppc_jit_handler_installed = true;
+}
+#endif
+
+#if defined(CPU_powerpc) && !defined(CPU_64_BIT)
+/* PPCJIT_STATS watchdog: if no frame for 3 s the guest is stuck in
+   compiled code; SIGUSR2 the CPU thread and log where it is. */
+static pthread_t jit_wd_cpu_thread;
+static volatile double jit_wd_last_frame;
+static volatile int jit_wd_dumps;
+
+static double jit_wd_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+static blockinfo *jit_wd_find_block(uintptr nip, uintptr *start)
+{
+    blockinfo *best = NULL;
+    uintptr bstart = 0;
+    for (int l = 0; l < 2; l++) {
+        for (blockinfo *bi = l ? dormant : active; bi; bi = bi->next) {
+            uintptr c[4] = { (uintptr)bi->handler, (uintptr)bi->direct_handler,
+                (uintptr)bi->direct_pen, (uintptr)bi->direct_pcc };
+            for (int i = 0; i < 4; i++) {
+                if (c[i] >= (uintptr)compiled_code && c[i] <= nip && c[i] > bstart) {
+                    bstart = c[i];
+                    best = bi;
+                }
+            }
+        }
+    }
+    *start = bstart;
+    return best;
+}
+
+static void jit_wd_signal(int sig, siginfo_t *info, void *context)
+{
+    ucontext_t *uc = (ucontext_t *)context;
+    unsigned long *g = (unsigned long *)uc->uc_mcontext.uc_regs->gregs;
+    uintptr nip = g[32], start = 0;
+    blockinfo *bi = jit_wd_find_block(nip, &start);
+    sigset_t un;
+    sigemptyset(&un);
+    write_log(_T("JITWD stuck: nip %08lx lr %08lx ctr %08lx cr %08lx xer %08lx in-cache %d\n"),
+        g[32], g[36], g[35], g[38], g[37],
+        nip >= (uintptr)compiled_code && nip < (uintptr)compiled_code + cache_size * 1024);
+    {
+        /* PPC back chain: [sp] = caller sp, [caller sp + 4] = saved LR */
+        uae_u32 *sp = (uae_u32 *)g[1];
+        TCHAR bt[256];
+        int len = 0;
+        for (int d = 0; d < 10 && sp && ((uintptr)sp & 3) == 0; d++) {
+            uae_u32 *next = (uae_u32 *)sp[0];
+            if (!next || next <= sp || (uintptr)next - (uintptr)sp > 0x100000)
+                break;
+            len += _sntprintf(bt + len, 256 - len, _T(" %08x"), next[1]);
+            sp = next;
+        }
+        bt[len] = 0;
+        write_log(_T("JITWD bt:%s\n"), bt);
+    }
+    if (getenv("PPCJIT_WD_SHORT"))
+        return;
+    for (int i = 0; i < 32; i += 8)
+        write_log(_T("JITWD r%-2d %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n"), i,
+            g[i], g[i+1], g[i+2], g[i+3], g[i+4], g[i+5], g[i+6], g[i+7]);
+    write_log(_T("JITWD regs.pc %08x pc_p %p sr %04x spcflags %08x countdown %d\n"),
+        regs.pc, regs.pc_p, regs.sr, regs.spcflags, countdown);
+    if (bi) {
+        uaecptr a68 = (uaecptr)((uae_u8 *)bi->pc_p - NATMEM_OFFSET);
+        write_log(_T("JITWD block bi %p pc_p %p (68k %08x) code %08lx +%lx status %d\n"),
+            bi, bi->pc_p, a68, (unsigned long)start, (unsigned long)(nip - start), bi->status);
+        TCHAR buf[4096];
+        buf[0] = 0;
+        m68k_disasm_2(buf, sizeof buf / sizeof(TCHAR), a68, NULL, 0, NULL, 24, NULL, NULL, 0xffffffff, 0);
+        write_log(_T("JITWD 68k:\n%s"), buf);
+        uae_u32 *c = (uae_u32 *)start;
+        for (int i = 0; i < 160 && (uintptr)(c + i) < (uintptr)current_compile_p; i += 8)
+            write_log(_T("JITWD ppc %08lx: %08x %08x %08x %08x %08x %08x %08x %08x\n"),
+                (unsigned long)(c + i), c[i], c[i+1], c[i+2], c[i+3], c[i+4], c[i+5], c[i+6], c[i+7]);
+    }
+    fflush(NULL);
+}
+
+static void *jit_wd_thread(void *)
+{
+    for (;;) {
+        sleep(1);
+        if (jit_wd_last_frame > 0 && jit_wd_now() - jit_wd_last_frame > 3.0 && jit_wd_dumps < 3) {
+            jit_wd_dumps++;
+            jit_wd_last_frame = jit_wd_now();   /* next dump in 3 s if still stuck */
+            fprintf(stderr, "JITWD firing (%d), regs.pc %08x spcflags %08x countdown %d\n",
+                jit_wd_dumps, regs.pc, regs.spcflags, countdown);
+            fflush(NULL);
+            int e = pthread_kill(jit_wd_cpu_thread, SIGUSR2);
+            if (e)
+                fprintf(stderr, "JITWD pthread_kill: %d\n", e);
+        }
+    }
+    return NULL;
+}
+
+static void jit_wd_frame(void)
+{
+    static bool started;
+    jit_wd_last_frame = jit_wd_now();
+    if (started)
+        return;
+    started = true;
+    jit_wd_cpu_thread = pthread_self();
+    sigset_t m;
+    sigemptyset(&m);
+    sigaddset(&m, SIGUSR2);
+    pthread_sigmask(SIG_UNBLOCK, &m, NULL);
+    struct sigaction act;
+    memset(&act, 0, sizeof act);
+    act.sa_sigaction = jit_wd_signal;
+    sigemptyset(&act.sa_mask);
+    act.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGUSR2, &act, NULL);
+    pthread_t t;
+    pthread_create(&t, NULL, jit_wd_thread, NULL);
+    pthread_detach(t);
 }
 #endif
 
