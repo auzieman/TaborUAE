@@ -3990,6 +3990,39 @@ void build_comp(void)
             nfcpufunctbl[cft_map(tbl[i].opcode)] = nfctbl[i].handler_ff;
     }
 
+    /* Debug bisection: PPCJIT_ALLOW / PPCJIT_DENY = "lo-hi,lo-hi" (hex
+       opcode ranges). Opcodes outside ALLOW or inside DENY run in the
+       interpreter. */
+    {
+        const char *allow = getenv("PPCJIT_ALLOW");
+        const char *deny = getenv("PPCJIT_DENY");
+        for (int pass = 0; pass < 2; pass++) {
+            const char *s = pass ? deny : allow;
+            static uae_u8 inr[65536];
+            if (!s)
+                continue;
+            memset(inr, 0, sizeof inr);
+            while (*s) {
+                char *e;
+                unsigned long lo = strtoul(s, &e, 16), hi = lo;
+                if (e == s)
+                    break;
+                if (*e == '-')
+                    hi = strtoul(e + 1, &e, 16);
+                for (unsigned long o = lo; o <= hi && o < 65536; o++)
+                    inr[o] = 1;
+                s = *e == ',' ? e + 1 : e;
+            }
+            for (opcode = 0; opcode < 65536; opcode++) {
+                if (inr[opcode] == pass) {
+                    compfunctbl[cft_map(opcode)] = NULL;
+                    nfcompfunctbl[cft_map(opcode)] = NULL;
+                }
+            }
+            jit_log("PPCJIT_%s=%s", pass ? "DENY" : "ALLOW", pass ? deny : allow);
+        }
+    }
+
     int count = 0;
     for (opcode = 0; opcode < 65536; opcode++) {
         if (compfunctbl[cft_map(opcode)])

@@ -151,3 +151,16 @@ interpreted 68040 saturates one core and runs far below real time.
   After that the self-test halts at `001895AE` with both. Bench loop:
   interpreter 6.27 M instr/s (1M/21M runs), JIT ~90 M instr/s
   (201M run, 19.2-19.7 s against 3.8 s for 1M): about 14x.
+- **AmiKit XE on the board (first run):** interpreter (cachesize=0)
+  reaches the DOpus loader in ~90 s; with the JIT the screen stays black
+  for minutes. Indirect memory access (comp_trust*=indirect) does not
+  change it, so natmem and the fault handler are not the cause. With
+  `PPCJIT_ALLOW=0000-3fff` (lines 0-3 compiled only) Workbench comes up,
+  but very slowly (intuition after ~6 min), so the JIT runs are slower
+  than the interpreter rather than hung: suspect constant
+  invalidation/recompilation or a flush storm; `/proc/PID/stat` shows
+  ~23% system time. Next: count compiles/flushes per second
+  (jit_log on flush_icache / compile_block), then bisect 4000-7fff.
+  `PPCJIT_ALLOW` / `PPCJIT_DENY` (hex opcode ranges) select what is
+  compiled at startup. RTG colours are wrong (amber tint) in both modes:
+  big-endian pixel format in the RTG path, separate fix.
