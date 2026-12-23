@@ -1642,11 +1642,16 @@ static bool handle_ppc_jit_fault(unsigned long *gpr, unsigned long *pc, uintptr 
 	return true;
 }
 
+extern bool unix_rtg_wp_fault(uintptr_t addr);
 static void ppc_jit_signal_handler(int sig, siginfo_t *info, void *context)
 {
 	ucontext_t *uc = (ucontext_t *)context;
 	unsigned long *gregs = (unsigned long *)uc->uc_mcontext.uc_regs->gregs;
 	/* PT_R0..PT_R31 = 0..31, PT_NIP = 32 */
+	/* RTG screen write-protect tracking (od-unix/graphics.cpp) first: a
+	   compiled write to the framebuffer just retries, no slow path */
+	if (sig == SIGSEGV && unix_rtg_wp_fault((uintptr)info->si_addr))
+		return;
 	if (handle_ppc_jit_fault(gregs, &gregs[32], (uintptr)info->si_addr))
 		return;
 

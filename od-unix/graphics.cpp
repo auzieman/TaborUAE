@@ -998,6 +998,7 @@ struct unix_rtg_shadow_state
     bool valid;
     bool sprite_had;
     int sprite_y0, sprite_y1;
+    std::vector<uae_u8> pagedirty;
 };
 static unix_rtg_shadow_state unix_rtg_shadows[MAX_AMIGAMONITORS];
 static int unix_rtg_dirty_y0[MAX_AMIGAMONITORS] = { 0 };
@@ -1046,6 +1047,126 @@ bool unix_rtg_take_dirty_rows(const uae_u8 *pixels, int *y0, int *y1)
     return false;
 }
 
+#if defined(__linux__) && defined(__powerpc__) && !defined(__powerpc64__)
+/* Write-protect dirty tracking for the displayed RTG framebuffer (the
+   Linux version of WinUAE's GetWriteWatch): after each frame the screen's
+   pages are made read-only; the first write to a page faults, the handler
+   marks it dirty and makes it writable again. The next frame only looks
+   at rows on dirty pages, so an idle screen costs nothing. Comparing the
+   whole 3.8 MB screen against a shadow copy was half a core on e500. */
+#include <signal.h>
+#include <sys/mman.h>
+#define UNIX_RTG_WP 1
+static uintptr_t unix_rtg_wp_start, unix_rtg_wp_end;   /* page aligned, protected range */
+static long unix_rtg_wp_pagesize;
+static volatile uae_u8 *unix_rtg_wp_dirty;             /* one byte per page */
+static size_t unix_rtg_wp_npages;
+static struct sigaction unix_rtg_wp_old_segv;
+static bool unix_rtg_wp_installed, unix_rtg_wp_disabled;
+
+/* Also called first by the PPC JIT's fault handler. */
+bool unix_rtg_wp_fault(uintptr_t addr)
+{
+    if (addr < unix_rtg_wp_start || addr >= unix_rtg_wp_end) {
+        return false;
+    }
+    uintptr_t page = addr & ~(uintptr_t)(unix_rtg_wp_pagesize - 1);
+    unix_rtg_wp_dirty[(page - unix_rtg_wp_start) / unix_rtg_wp_pagesize] = 1;
+    mprotect((void *)page, unix_rtg_wp_pagesize, PROT_READ | PROT_WRITE);
+    return true;
+}
+
+static void unix_rtg_wp_signal(int sig, siginfo_t *info, void *context)
+{
+    if (unix_rtg_wp_fault((uintptr_t)info->si_addr)) {
+        return;
+    }
+    struct sigaction *old = &unix_rtg_wp_old_segv;
+    if ((old->sa_flags & SA_SIGINFO) && old->sa_sigaction) {
+        old->sa_sigaction(sig, info, context);
+    } else if (old->sa_handler != SIG_DFL && old->sa_handler != SIG_IGN) {
+        old->sa_handler(sig);
+    } else {
+        signal(sig, SIG_DFL);
+        raise(sig);
+    }
+}
+
+static void unix_rtg_wp_release(void)
+{
+    if (unix_rtg_wp_end > unix_rtg_wp_start) {
+        mprotect((void *)unix_rtg_wp_start, unix_rtg_wp_end - unix_rtg_wp_start,
+            PROT_READ | PROT_WRITE);
+    }
+    unix_rtg_wp_start = unix_rtg_wp_end = 0;
+}
+
+/* Protect [base, base+len): returns false if tracking is unavailable. */
+static bool unix_rtg_wp_arm(const uae_u8 *base, size_t len)
+{
+    if (unix_rtg_wp_disabled) {
+        return false;
+    }
+    if (!unix_rtg_wp_installed) {
+        if (getenv("UAE_RTG_NOWP")) {
+            unix_rtg_wp_disabled = true;
+            return false;
+        }
+        unix_rtg_wp_pagesize = sysconf(_SC_PAGESIZE);
+        struct sigaction act;
+        memset(&act, 0, sizeof act);
+        act.sa_sigaction = unix_rtg_wp_signal;
+        sigemptyset(&act.sa_mask);
+        act.sa_flags = SA_SIGINFO | SA_NODEFER | SA_RESTART;
+        sigaction(SIGSEGV, &act, &unix_rtg_wp_old_segv);
+        unix_rtg_wp_installed = true;
+        write_log(_T("Unix RTG: write-protect dirty tracking on\n"));
+    }
+    uintptr_t ps = unix_rtg_wp_pagesize;
+    uintptr_t start = (uintptr_t)base & ~(ps - 1);
+    uintptr_t end = ((uintptr_t)base + len + ps - 1) & ~(ps - 1);
+    if (start != unix_rtg_wp_start || end != unix_rtg_wp_end) {
+        unix_rtg_wp_release();
+        size_t n = (end - start) / ps;
+        if (n > unix_rtg_wp_npages) {
+            delete[] unix_rtg_wp_dirty;
+            unix_rtg_wp_dirty = new uae_u8[n];
+            unix_rtg_wp_npages = n;
+        }
+        memset((void *)unix_rtg_wp_dirty, 1, n);
+        /* publish the range only after the bitmap is ready */
+        unix_rtg_wp_end = end;
+        unix_rtg_wp_start = start;
+    }
+    return true;
+}
+
+static inline bool unix_rtg_wp_page_dirty(size_t i)
+{
+    return unix_rtg_wp_dirty[i] != 0;
+}
+
+/* Re-protect every page marked dirty (before reading it), clearing the marks. */
+static void unix_rtg_wp_rearm_dirty(void)
+{
+    uintptr_t ps = unix_rtg_wp_pagesize;
+    size_t n = (unix_rtg_wp_end - unix_rtg_wp_start) / ps;
+    size_t i = 0;
+    while (i < n) {
+        if (!unix_rtg_wp_dirty[i]) {
+            i++;
+            continue;
+        }
+        size_t j = i;
+        while (j < n && unix_rtg_wp_dirty[j]) {
+            j++;
+        }
+        mprotect((void *)(unix_rtg_wp_start + i * ps), (j - i) * ps, PROT_READ);
+        i = j;
+    }
+}
+#endif
+
 static bool unix_rtg_render_dirty(int monid, const uae_u8 *srcbase, int width, int height,
     int bpr, int pixbytes, RGBFTYPE fmt, const uae_u32 *clut, struct vidbuffer *vb, bool full)
 {
@@ -1073,11 +1194,46 @@ static bool unix_rtg_render_dirty(int monid, const uae_u8 *srcbase, int width, i
     int spr0 = 0, spr1 = -1;
     bool spr = unix_rtg_sprite_rows(monid, &spr0, &spr1);
     int y0 = height, y1 = -1;
+#ifdef UNIX_RTG_WP
+    /* dirty marks from before re-protecting decide what to look at */
+    std::vector<uae_u8> &pagedirty = sh->pagedirty;
+    bool wp = unix_rtg_wp_arm(srcbase, (size_t)bpr * height);
+    if (wp) {
+        size_t n = (unix_rtg_wp_end - unix_rtg_wp_start) / unix_rtg_wp_pagesize;
+        pagedirty.assign(n, 0);
+        for (size_t i = 0; i < n; i++) {
+            pagedirty[i] = unix_rtg_wp_page_dirty(i);
+        }
+        unix_rtg_wp_rearm_dirty();
+        /* clear after protecting: a write from here on faults and re-marks */
+        for (size_t i = 0; i < n; i++) {
+            if (pagedirty[i]) {
+                unix_rtg_wp_dirty[i] = 0;
+            }
+        }
+    }
+#endif
     for (int y = 0; y < height; y++) {
         const uae_u8 *src = srcbase + (size_t)y * bpr;
         uae_u8 *shadow = sh->src.data() + (size_t)y * rowlen;
         bool in_sprite = (spr && y >= spr0 && y <= spr1) ||
             (sh->sprite_had && y >= sh->sprite_y0 && y <= sh->sprite_y1);
+#ifdef UNIX_RTG_WP
+        if (wp && !full && !in_sprite) {
+            uintptr_t a = ((uintptr_t)src - unix_rtg_wp_start) / unix_rtg_wp_pagesize;
+            uintptr_t b = ((uintptr_t)src + rowlen - 1 - unix_rtg_wp_start) / unix_rtg_wp_pagesize;
+            bool touched = false;
+            for (uintptr_t i = a; i <= b; i++) {
+                if (pagedirty[i]) {
+                    touched = true;
+                    break;
+                }
+            }
+            if (!touched) {
+                continue;
+            }
+        }
+#endif
         if (!full && !in_sprite && !memcmp(src, shadow, rowlen)) {
             continue;
         }
@@ -1450,6 +1606,7 @@ static void unix_picasso_render(int monid)
     }
     if (!currprefs.rtg_multithread) {
         bool full = !unix_rtg_render_has_output[monid] || pvidinfo->full_refresh;
+        pvidinfo->full_refresh = 0;     /* consumed (nothing else clears it) */
         unix_rtg_render_dirty(monid, srcbase, state->Width, state->Height, state->BytesPerRow,
             srcpixbytes, (RGBFTYPE)state->RGBFormat, pvidinfo->clut, vb, full);
     } else {
