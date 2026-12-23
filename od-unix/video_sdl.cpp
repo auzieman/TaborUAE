@@ -178,6 +178,16 @@ static void unix_video_present_on_event_thread(const struct unix_video_frame *fr
 #ifndef GL_UNSIGNED_SHORT_5_6_5
 #define GL_UNSIGNED_SHORT_5_6_5 0x8363
 #endif
+#ifndef GL_UNSIGNED_INT_8_8_8_8_REV
+#define GL_UNSIGNED_INT_8_8_8_8_REV 0x8367
+#endif
+/* 32-bit pixels are native-endian ARGB words: GL_BGRA + UNSIGNED_BYTE only
+   matches that on little-endian hosts; the packed type works on both. */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define GL_ARGB32_TYPE GL_UNSIGNED_INT_8_8_8_8_REV
+#else
+#define GL_ARGB32_TYPE GL_UNSIGNED_BYTE
+#endif
 
 typedef GLuint(APIENTRYP UnixGlCreateShaderProc)(GLenum);
 typedef void(APIENTRYP UnixGlShaderSourceProc)(GLuint, GLsizei, const GLchar **, const GLint *);
@@ -1279,7 +1289,7 @@ static bool unix_gl_ensure_textures(int width, int height, int pixbytes, int bac
                 GL_RGB, GL_UNSIGNED_SHORT_5_6_5, NULL);
         } else {
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
-                GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+                GL_BGRA, GL_ARGB32_TYPE, NULL);
         }
     }
     s_gl_texture = s_gl_textures[0];
@@ -1304,11 +1314,11 @@ static bool unix_gl_ensure_status_texture(int width)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, statusbar_source_height(), 0,
-            GL_BGRA, GL_UNSIGNED_BYTE, s_status_pixels.data());
+            GL_BGRA, GL_ARGB32_TYPE, s_status_pixels.data());
     } else {
         glBindTexture(GL_TEXTURE_2D, s_gl_status_texture);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, statusbar_source_height(),
-            GL_BGRA, GL_UNSIGNED_BYTE, s_status_pixels.data());
+            GL_BGRA, GL_ARGB32_TYPE, s_status_pixels.data());
     }
     return true;
 }
@@ -1411,7 +1421,7 @@ static bool unix_gl_upload_frame(const struct unix_video_frame *frame)
             GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pixels);
     } else {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame->width, frame->height,
-            GL_BGRA, GL_UNSIGNED_BYTE, pixels);
+            GL_BGRA, GL_ARGB32_TYPE, pixels);
     }
     if (rowlength) {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
