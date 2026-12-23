@@ -32,8 +32,11 @@
 #define MAX_AMIGADISPLAYS 4
 #define NATMEM_OFFSET natmem_offset
 /* Direct JIT fault recovery is supported on ARM64 and Linux/macOS x86-64.
- * Other Unix targets retain indirect memory access. */
-#if !defined(__aarch64__) && !((defined(__linux__) || defined(UAE_HOST_DARWIN)) && defined(__x86_64__))
+ * Other Unix targets retain indirect memory access. 32-bit PowerPC Linux
+ * needs natmem for the JIT's PC handling; its compiled code does no direct
+ * memory access yet, so there is nothing to recover (jit/ppc/PLAN.md). */
+#if !defined(__aarch64__) && !((defined(__linux__) || defined(UAE_HOST_DARWIN)) && defined(__x86_64__)) && \
+    !(defined(__linux__) && defined(__powerpc__) && !defined(__powerpc64__))
 #define NATMEM_NO_JIT_DIRECT 1
 #endif
 #define PACKAGE_STRING "WinUAE Unix"

@@ -5530,7 +5530,7 @@ static void custom_reset_cpu(bool hardreset, bool keyboardreset)
 
 #ifdef JIT  /* Completely different run_2 replacement */
 
-#ifdef CPU_AARCH64
+#if defined(CPU_AARCH64) || (defined(CPU_powerpc) && !defined(CPU_64_BIT))
 void execute_exception(uae_u32 cycles)
 {
 	countdown -= cycles;

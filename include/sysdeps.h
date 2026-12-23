@@ -76,6 +76,9 @@ using namespace std;
 #elif defined(CPU_arm) || defined(CPU_AARCH64)
 /* ARM/ARM64: parameters are passed in registers by default. */
 #define JITCALL
+#elif defined(CPU_powerpc)
+/* PowerPC: parameters are passed in registers by default. */
+#define JITCALL
 #elif defined(HAVE_FUNC_ATTRIBUTE_REGPARM)
 /* Parameters are passed in EAX, EDX on x86 with regparm(2). */
 #define JITCALL __attribute__((regparm(2)))

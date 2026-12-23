@@ -184,7 +184,7 @@ typedef struct
 #endif
 } fpdata;
 
-#ifdef CPU_AARCH64
+#if defined(CPU_AARCH64) || (defined(CPU_powerpc) && !defined(CPU_64_BIT))
 #ifdef JIT
 #include "jit/comptbl.h"
 #include "jit/compemu.h"
@@ -291,7 +291,7 @@ struct regstruct
 	evt_t ce020_tail_cycles;
 	int memory_waitstate_cycles;
 
-#ifdef CPU_AARCH64
+#if defined(CPU_AARCH64) || (defined(CPU_powerpc) && !defined(CPU_64_BIT))
 #ifdef JIT
 	/* store scratch regs also in this struct to avoid load of mem pointer */
 	uae_u32 scratchregs[VREGS - S1];

@@ -409,6 +409,11 @@ foreach(WINUAE_UNIX_TARGET_ARCH IN LISTS WINUAE_UNIX_TARGET_ARCHES)
     if(WINUAE_UNIX_TARGET_ARCH MATCHES "^(aarch64|arm64|x86_64|amd64|AMD64)$")
         set(WINUAE_UNIX_JIT_TARGET_SUPPORTED ON)
     endif()
+    # 32-bit PowerPC backend (jit/ppc), in development: no compiled opcodes yet
+    if(WINUAE_UNIX_TARGET_ARCH MATCHES "^(ppc|powerpc|powerpcspe)$")
+        set(WINUAE_UNIX_JIT_TARGET_SUPPORTED ON)
+        set(WINUAE_UNIX_JIT_PPC ON)
+    endif()
 endforeach()
 
 set(WINUAE_UNIX_WITH_JIT_DEFAULT ${WINUAE_UNIX_JIT_TARGET_SUPPORTED})
@@ -1693,12 +1698,19 @@ endif()
 if(WINUAE_UNIX_WITH_JIT)
     if(WINUAE_UNIX_JIT_TARGET_SUPPORTED)
         set(WINUAE_UNIX_ENABLE_JIT ON)
-        target_compile_definitions(winuae_unix_core_defs INTERFACE
-            JIT=1
-            USE_JIT_FPU=1
-            NOFLAGS_SUPPORT_GENCOMP=1
-            SAHF_SETO_PROFITABLE=1
-        )
+        if(WINUAE_UNIX_JIT_PPC)
+            target_compile_definitions(winuae_unix_core_defs INTERFACE
+                JIT=1
+                NOFLAGS_SUPPORT_GENCOMP=1
+            )
+        else()
+            target_compile_definitions(winuae_unix_core_defs INTERFACE
+                JIT=1
+                USE_JIT_FPU=1
+                NOFLAGS_SUPPORT_GENCOMP=1
+                SAHF_SETO_PROFITABLE=1
+            )
+        endif()
         list(APPEND WINUAE_UNIX_EXTRA_SOURCES
             jit/compemu.cpp
             jit/compemu_fpp.cpp

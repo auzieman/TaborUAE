@@ -4,4 +4,6 @@
 #elif defined(CPU_i386) || defined(CPU_x86_64) || defined(__i386__) || \
     defined(__x86_64__) || defined(_M_IX86) || defined(_M_AMD64)
 #include "x86/compemu_fpp_x86.cpp"
+#elif defined(__powerpc__) && !defined(__powerpc64__)
+/* PowerPC: no JIT FPU yet (SPE, phase 4) */
 #endif
