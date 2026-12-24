@@ -516,6 +516,8 @@ static void unix_rtg_add_mode_size(int width, int height)
     unix_rtg_mode_count++;
 }
 
+static void unix_rtg_add_known_mode_sizes(int maxw, int maxh);
+
 static void unix_rtg_rebuild_mode_sizes(void)
 {
     unix_rtg_mode_count = 0;
@@ -528,9 +530,16 @@ static void unix_rtg_rebuild_mode_sizes(void)
     struct unix_video_display_mode modes[unix_rtg_max_mode_sizes];
     int count = unix_video_get_display_modes(currprefs.gfx_apmode[APMODE_RTG].gfx_display,
         modes, unix_rtg_max_mode_sizes);
+    int maxw = 1920, maxh = 1080;
     for (int i = 0; i < count; i++) {
         unix_rtg_add_mode_size(modes[i].width, modes[i].height);
+        if (modes[i].width > maxw) maxw = modes[i].width;
+        if (modes[i].height > maxh) maxh = modes[i].height;
     }
+    /* Also offer every resolution with a fixed WinUAE ID up to the largest
+       host mode, so a screen mode saved on one machine (AmiKit's Workbench
+       prefs) still exists on another with a different monitor. */
+    unix_rtg_add_known_mode_sizes(maxw, maxh);
 
     write_log(_T("Unix RTG host mode list: %d modes\n"), unix_rtg_mode_count);
 }
@@ -957,6 +966,16 @@ static const struct {
     { 1600, 1024, 190 }, { 2048, 1280, 191 }, { 6144, 3456, 192 }, { 7680, 4320, 193 },
     { 1024, 600, 194 },
 };
+
+static void unix_rtg_add_known_mode_sizes(int maxw, int maxh)
+{
+    const int count = (int)(sizeof unix_rtg_mode_ids / sizeof unix_rtg_mode_ids[0]);
+    for (int i = 0; i < count; i++) {
+        if (unix_rtg_mode_ids[i].width <= maxw && unix_rtg_mode_ids[i].height <= maxh) {
+            unix_rtg_add_mode_size(unix_rtg_mode_ids[i].width, unix_rtg_mode_ids[i].height);
+        }
+    }
+}
 
 static int unix_picasso_mode_id(int width, int height, int *unknown_count)
 {

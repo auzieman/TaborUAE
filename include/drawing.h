@@ -56,7 +56,11 @@ struct color_entry {
 #ifdef AGA
 /* convert 24 bit AGA Amiga RGB to native color */
 /* warning: this is still ugly, but now works with either byte order */
-#ifdef WORDS_BIGENDIAN
+/* The Unix build does not define WORDS_BIGENDIAN (other code keyed on it
+   assumes little-endian tables), so also test the compiler's byte order:
+   on PowerPC the LE branch read 0x00RRGGBB as B=00 G=RR R=GG. */
+#if defined(WORDS_BIGENDIAN) || \
+    (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
 # define CONVERT_RGB(c) \
 	( xbluecolors[((uae_u8*)(&c))[3]] | xgreencolors[((uae_u8*)(&c))[2]] | xredcolors[((uae_u8*)(&c))[1]] )
 #else
