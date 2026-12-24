@@ -27,6 +27,15 @@
 #include "uae/attributes.h"
 #include "uae/vm.h"
 
+/* The Unix build does not define WORDS_BIGENDIAN, so also use the
+   compiler's byte order: on PowerPC the little-endian branches below
+   swapped the halves of every FMOVE.D to and from Amiga memory. */
+#if defined(WORDS_BIGENDIAN) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+#define FPP_HOST_BIGENDIAN 1
+#else
+#define FPP_HOST_BIGENDIAN 0
+#endif
+
 /* libm calls on fptype. Use the long double functions only where long
  * double is the x87 80-bit format (done in hardware): elsewhere it is either
  * the same as double, or IEEE binary128 done in software (aarch64, riscv64
@@ -341,7 +350,7 @@ static void fp_to_double(fpdata *fpd, uae_u32 wrd1, uae_u32 wrd2)
         uae_u32 u[2];
     } val;
     
-#ifdef WORDS_BIGENDIAN
+#if FPP_HOST_BIGENDIAN
     val.u[0] = wrd1;
     val.u[1] = wrd2;
 #else
@@ -358,7 +367,7 @@ static void fp_from_double(fpdata *fpd, uae_u32 *wrd1, uae_u32 *wrd2)
     } val;
     
     val.d = (double) fpd->fp;
-#ifdef WORDS_BIGENDIAN
+#if FPP_HOST_BIGENDIAN
     *wrd1 = val.u[0];
     *wrd2 = val.u[1];
 #else
@@ -374,7 +383,7 @@ static void fp_to_exten(fpdata *fpd, uae_u32 wrd1, uae_u32 wrd2, uae_u32 wrd3)
         uae_u32 u[3];
     } val;
 
-#if WORDS_BIGENDIAN
+#if FPP_HOST_BIGENDIAN
     val.u[0] = (wrd1 & 0xffff0000) | ((wrd2 & 0xffff0000) >> 16);
     val.u[1] = (wrd2 & 0x0000ffff) | ((wrd3 & 0xffff0000) >> 16);
     val.u[2] = (wrd3 & 0x0000ffff) << 16;
@@ -393,7 +402,7 @@ static void fp_from_exten(fpdata *fpd, uae_u32 *wrd1, uae_u32 *wrd2, uae_u32 *wr
     } val;
     
     val.ld = fpd->fp;
-#if WORDS_BIGENDIAN
+#if FPP_HOST_BIGENDIAN
     *wrd1 = val.u[0] & 0xffff0000;
     *wrd2 = ((val.u[0] & 0x0000ffff) << 16) | ((val.u[1] & 0xffff0000) >> 16);
     *wrd3 = ((val.u[1] & 0x0000ffff) << 16) | ((val.u[2] & 0xffff0000) >> 16);
