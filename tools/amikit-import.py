@@ -156,11 +156,16 @@ def main():
     print("config", uae)
 
     extra = " -nomt" if platform.machine() in ("ppc", "powerpc") else ""
+    # AmiKit hands host files to winlaunch relative to WinUAE's directory
+    # (../AmiKit/RabbitHole/T/...): run from an equivalent one.
+    workdir = os.path.join(dest, "WinUAE")
+    os.makedirs(workdir, exist_ok=True)
     launcher = os.path.join(dest, "amikit")
     with open(launcher, "w") as f:
         f.write('#!/bin/sh\n# AmiKit XE on the native build. Log: /tmp/amikit.log\n'
+                'cd "%s" || exit 1\n'
                 'exec %s -f "%s"%s "$@" > /tmp/amikit.log 2>&1\n'
-                % (a.winuae, uae, extra))
+                % (workdir, a.winuae, uae, extra))
     os.chmod(launcher, 0o755)
     print("launcher", launcher)
 

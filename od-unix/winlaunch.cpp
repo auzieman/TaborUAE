@@ -21,6 +21,7 @@
 #include "traps.h"
 #include "parallel.h"
 
+#include <limits.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -134,10 +135,23 @@ static uae_u32 winlaunch_launch(const char *file, const char *parms)
     std::vector<std::string> argv;
     struct stat st;
     std::string prog;
-    if (f.find("://") != std::string::npos || !f.compare(0, 7, "mailto:")) {
+    bool is_url = f.find("://") != std::string::npos || !f.compare(0, 7, "mailto:");
+    if (!is_url) {
+        /* AmiKit passes RabbitHole files as Windows-style paths relative to
+           the WinUAE directory (..\AmiKit\RabbitHole\T\x); the launcher
+           runs us from that directory. */
+        for (char &c : f) {
+            if (c == '\\') {
+                c = '/';
+            }
+        }
+    }
+    char resolved[PATH_MAX];
+    if (is_url) {
         argv = { "xdg-open", f };
-    } else if (!f.empty() && f[0] == '/' && stat(f.c_str(), &st) == 0) {
-        argv = { "xdg-open", f };
+    } else if (f.find('/') != std::string::npos && stat(f.c_str(), &st) == 0 &&
+        realpath(f.c_str(), resolved)) {
+        argv = { "xdg-open", resolved };
     } else if (winlaunch_program_name(f, &prog) && winlaunch_in_path(prog)) {
         argv.push_back(prog);
         for (const std::string &p : winlaunch_split(parms)) {
