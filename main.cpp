@@ -1090,7 +1090,7 @@ int parse_core_arg(const TCHAR *argx, const TCHAR *np, const TCHAR *np2)
 		return 1;
 	}
 
-#ifdef SANA2
+#if defined(SANA2) && (defined(_WIN32) || defined(WITH_UAENET_PCAP))
 	if (!_tcscmp(arg, _T("ethlog")) && np) {
 		log_ethernet = core_arg_value(np);
 		return 2;
