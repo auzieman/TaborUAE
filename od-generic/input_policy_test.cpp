@@ -95,8 +95,17 @@ int main()
     action = 0;
     CHECK(!host_keyboard_hotkey(0, 42, HOST_KEY_NUMPAD3, 88, 88, 1) && action == 0);
     currprefs.host_guikey = -1;
-    CHECK(!host_keyboard_hotkey(0, 88, HOST_KEY_F12, 88, 88, 1));
+    action = 0;
+    CHECK(host_keyboard_hotkey(0, 88, HOST_KEY_F12, 88, 88, 1) && action == 0);
+    CHECK(host_keyboard_hotkey(0, 88, HOST_KEY_F12, 88, 88, 0));
     CHECK(action == AKS_ENTERGUI);
+    action = 0;
+    mapped = false;
+    CHECK(host_keyboard_hotkey(0, 88, HOST_KEY_F12, 88, 88, 1));
+    CHECK(host_keyboard_hotkey(0, 43, HOST_KEY_NEXT, 88, 88, 1));
+    CHECK(action == AKS_DISK_NEXT0);
+    action = 0;
+    CHECK(host_keyboard_hotkey(0, 88, HOST_KEY_F12, 88, 88, 0) && action == 0);
     currprefs.host_guikey = 0x100;
     CHECK(host_keyboard_hotkey(0, 88, HOST_KEY_F12, 88, 88, 1));
     return 0;

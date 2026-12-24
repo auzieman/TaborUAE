@@ -41,7 +41,26 @@ bool host_keyboard_hotkey(int keyboard, int native_code, int key, int default_gu
     bool special = false;
     static int swapperdrive;
     int scancode = key;
-    if (!key_specialpressed() && inputdevice_iskeymapped(keyboard, native_code))
+    /* F12 doubles as the hotkey modifier (FS-UAE / E-UAE style): held, it
+     * qualifies the next key (F12+PgDn = next disk); tapped alone, it opens
+     * the GUI on release.  WinUAE's own modifier (End) still works. */
+    static bool f12_held, f12_used;
+    if (amode && currprefs.host_guikey <= 0 && native_code == f12 && default_gui == f12) {
+	if (newstate && !key_specialpressed() && !key_shiftpressed() && !key_ctrlpressed()) {
+	    f12_held = true;
+	    f12_used = false;
+	    return true;
+	}
+	if (!newstate && f12_held) {
+	    if (!f12_used)
+		inputdevice_add_inputcode(AKS_ENTERGUI, 1, NULL);
+	    f12_held = false;
+	    return true;
+	}
+	/* qualified F12 (debugger, screen toggle): the keymap handles it */
+    }
+    bool spc = key_specialpressed() || f12_held;
+    if (!spc && inputdevice_iskeymapped(keyboard, native_code))
 	scancode = 0;
 
     if (newstate) {
@@ -83,7 +102,7 @@ bool host_keyboard_hotkey(int keyboard, int native_code, int key, int default_gu
 	case HOST_KEY_8:
 	case HOST_KEY_9:
 	case HOST_KEY_0:
-	    if (key_specialpressed()) {
+	    if (spc) {
 		int num = scancode - HOST_KEY_1;
 		if (key_shiftpressed())
 		    num += 10;
@@ -114,7 +133,7 @@ bool host_keyboard_hotkey(int keyboard, int native_code, int key, int default_gu
 	case HOST_KEY_NUMPAD8:
 	case HOST_KEY_NUMPAD9:
 	case HOST_KEY_DECIMAL:
-	    if (key_specialpressed()) {
+	    if (spc) {
 		int i = 0, v = -1;
 		while (np[i] >= 0) {
 		    v = np[i + 1];
@@ -130,30 +149,32 @@ bool host_keyboard_hotkey(int keyboard, int native_code, int key, int default_gu
 	    break;
 	/* same F12 combinations as FS-UAE / E-UAE on the A1222 launchers */
 	case HOST_KEY_NEXT:
-	    if (key_specialpressed())
+	    if (spc)
 		code = AKS_DISK_NEXT0;
 	    break;
 	case HOST_KEY_PRIOR:
-	    if (key_specialpressed())
+	    if (spc)
 		code = AKS_DISK_PREV0;
 	    break;
 	case HOST_KEY_Q:
-	    if (key_specialpressed())
+	    if (spc)
 		code = AKS_QUIT;
 	    break;
 	case HOST_KEY_S:
-	    if (key_specialpressed())
+	    if (spc)
 		code = AKS_TOGGLEWINDOWEDFULLSCREEN;
 	    break;
 	}
     }
 
     if (code) {
+	f12_used |= f12_held;
 	inputdevice_add_inputcode(code, 1, NULL);
 	return true;
     }
 
     if (special) {
+	f12_used |= f12_held;
 	inputdevice_checkqualifierkeycode(keyboard, native_code, newstate);
 	return true;
     }
