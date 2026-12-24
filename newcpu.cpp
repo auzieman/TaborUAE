@@ -3476,9 +3476,50 @@ kludge_me_do:
 }
 
 // address = format $2 stack frame address field
+/* UAE_LOG_EXCEPTIONS=6,5 (comma list of vector numbers): log CPU state and
+   the code around the faulting instruction when one of them is taken, up to
+   20 times, for debugging host-specific traps (JIT, big-endian). */
+static void log_exception_state(int nr, uaecptr pc)
+{
+	static int vectors[16], nvectors = -1, logged;
+	if (nvectors < 0) {
+		nvectors = 0;
+		const char *e = getenv("UAE_LOG_EXCEPTIONS");
+		while (e && *e && nvectors < 16) {
+			vectors[nvectors++] = atoi(e);
+			e = strchr(e, ',');
+			if (e)
+				e++;
+		}
+	}
+	bool want = false;
+	for (int i = 0; i < nvectors; i++)
+		if (vectors[i] == nr)
+			want = true;
+	if (!want || logged >= 20)
+		return;
+	logged++;
+	uaecptr ipc = regs.instruction_pc;
+	write_log(_T("EXC %d: pc=%08x instruction_pc=%08x opcode=%04x sr=%04x\n"), nr, pc, ipc, regs.opcode, regs.sr);
+	for (int i = 0; i < 8; i++)
+		write_log(_T("EXC   D%d=%08x A%d=%08x FP%d=%g\n"), i, m68k_dreg(regs, i), i, m68k_areg(regs, i), i, (double)regs.fp[i].fp);
+	TCHAR buf[2000];
+	uaecptr start = ipc >= 24 ? ipc - 24 : ipc;
+	if (valid_address(start, 48)) {
+		TCHAR hex[200];
+		int n = 0;
+		for (uaecptr a = start; a < ipc + 8; a += 2)
+			n += _stprintf(hex + n, _T("%04x%s"), get_word(a), a + 2 == ipc ? _T(" | ") : _T(" "));
+		write_log(_T("EXC   words %08x: %s\n"), start, hex);
+		m68k_disasm_2(buf, sizeof buf / sizeof(TCHAR), ipc, NULL, 0, NULL, 3, NULL, NULL, 0xffffffff, 0);
+		write_log(_T("EXC   code:\n%s"), buf);
+	}
+}
+
 static void ExceptionX (int nr, uaecptr address, uaecptr oldpc)
 {
 	uaecptr pc = m68k_getpc();
+	log_exception_state(nr, pc);
 	regs.exception = nr;
 	regs.loop_mode = 0;
 
