@@ -89,6 +89,11 @@ def translate(lines, dest, rom, gfx_max):
             dev, vol, path = f[1].split(":", 2)
             f[1] = ":".join((dev, vol, winpath(path, dest)))
             val = ",".join(f)
+        elif key == "cpu_throttle" and val.startswith("-"):
+            # AmiKit ships -300: with cpu_speed=max that gives the CPU only
+            # 70% of each frame (custom.cpp vsync wait). Use the whole frame.
+            out.append("; cpu_throttle %s raised to 0 (full CPU budget)" % val)
+            val = "0"
         elif key == "gfxcard_size" and gfx_max and int(val) > gfx_max:
             out.append("; gfxcard_size %s lowered to %d (JIT address window)"
                        % (val, gfx_max))
