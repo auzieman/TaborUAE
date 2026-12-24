@@ -210,6 +210,14 @@ int target_parse_option(struct uae_prefs *p, const TCHAR *option, const TCHAR *v
         unix_romscan_set_recursive(parse_bool_value(value ? value : ""));
         return 1;
     }
+    /* WinUAE's "CPU idle" slider (Windows keeps it in the registry, the
+       Unix build had no way to set it): 0 = off, 15..150, more = sleeps
+       sooner when the guest STOPs with cpu_speed=max. */
+    if (!_tcsicmp(option, _T("cpu_idle")) || !_tcsicmp(option, _T("unix.cpu_idle"))) {
+        int v = value ? _tstoi(value) : 0;
+        p->cpu_idle = v < 0 ? 0 : (v > 150 ? 150 : v);
+        return 1;
+    }
     if (hostcfg_parse_option(p, !_tcsicmp(option, _T("activepriority"))
             ? _T("active_priority") : option, value, HOSTCFG_UNIX)) {
         return 1;

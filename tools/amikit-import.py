@@ -65,7 +65,9 @@ def winpath(value, root):
 
 def translate(lines, dest, rom, gfx_max):
     out = ["; Imported from AmiKit's WinUAE config by tools/amikit-import.py",
-           "use_gui=no"]
+           "use_gui=no",
+           "; sleep when Workbench is idle (Exec STOP) instead of spinning a core",
+           "cpu_idle=90"]
     for raw in lines:
         line = raw.rstrip("\r\n")
         if not line or line.startswith(";") or "=" not in line:
