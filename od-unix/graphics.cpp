@@ -1,6 +1,7 @@
 #include "sysconfig.h"
 #include "sysdeps.h"
 #include "gdb_server.h"
+#include "rows_equal.h"
 
 #include "custom.h"
 #ifdef AVIOUTPUT
@@ -1240,7 +1241,7 @@ static bool unix_rtg_render_dirty(int monid, const uae_u8 *srcbase, int width, i
             }
         }
 #endif
-        if (!full && !in_sprite && !memcmp(src, shadow, rowlen)) {
+        if (!full && !in_sprite && unix_rows_equal(src, shadow, rowlen)) {
             continue;
         }
         memcpy(shadow, src, rowlen);

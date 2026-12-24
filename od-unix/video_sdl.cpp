@@ -41,6 +41,7 @@
 #include "video.h"
 #include "inputdevice.h"
 #include "od-generic/focus.h"
+#include "rows_equal.h"
 
 extern int pause_emulation;
 extern void pausemode(int mode);
@@ -1466,7 +1467,7 @@ static bool unix_gl_upload_frame(const struct unix_video_frame *frame)
         for (int y = 0; y < frame->height; y++) {
             const uae_u8 *row = frame->pixels + (size_t)y * frame->rowbytes;
             uae_u8 *sh = shadow.data() + (size_t)y * linebytes;
-            if (same_geom && !memcmp(row, sh, linebytes)) {
+            if (same_geom && unix_rows_equal(row, sh, linebytes)) {
                 continue;
             }
             memcpy(sh, row, linebytes);
