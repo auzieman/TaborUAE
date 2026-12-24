@@ -965,6 +965,10 @@ static const struct {
     { 5120, 2880, 186 }, { 1176, 664, 187 }, { 1440, 1080, 188 }, { 1600, 1000, 189 },
     { 1600, 1024, 190 }, { 2048, 1280, 191 }, { 6144, 3456, 192 }, { 7680, 4320, 193 },
     { 1024, 600, 194 },
+    /* TaborUAE: 1368x768 laptop panels. 0xED is the ID such a host's
+       position-based numbering gave it, so Workbench prefs saved there
+       keep working, and every host now offers it. */
+    { 1368, 768, 237 },
 };
 
 static void unix_rtg_add_known_mode_sizes(int maxw, int maxh)
@@ -986,11 +990,25 @@ static int unix_picasso_mode_id(int width, int height, int *unknown_count)
             return 0x50001000 | (unix_rtg_mode_ids[i].id * 0x10000);
         }
     }
-    (*unknown_count)++;
-    if (256 - *unknown_count == unix_rtg_mode_ids[count - 1].id + 1) {
-        *unknown_count = 256 - 127;
-    } else if (256 - *unknown_count == 11) {
-        *unknown_count = 511;
+    for (;;) {
+        (*unknown_count)++;
+        if (256 - *unknown_count == 194 + 1) {
+            *unknown_count = 256 - 127;
+        } else if (256 - *unknown_count == 11) {
+            *unknown_count = 511;
+        }
+        /* skip IDs the fixed table uses (0xED above) */
+        const int idb = (256 - *unknown_count) & 0xff;
+        bool used = false;
+        for (int i = 0; i < count; i++) {
+            if (unix_rtg_mode_ids[i].id == idb) {
+                used = true;
+                break;
+            }
+        }
+        if (!used || *unknown_count >= 511) {
+            break;
+        }
     }
     return 0x51001000 - *unknown_count * 0x10000;
 }
