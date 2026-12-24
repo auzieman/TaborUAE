@@ -103,7 +103,18 @@ int main()
     mapped = false;
     CHECK(host_keyboard_hotkey(0, 88, HOST_KEY_F12, 88, 88, 1));
     CHECK(host_keyboard_hotkey(0, 43, HOST_KEY_NEXT, 88, 88, 1));
-    CHECK(action == AKS_DISK_NEXT0);
+    CHECK(action == AKS_DISK_NEXT0);   /* no disk list: WinUAE's name step */
+    action = 0;
+    _tcscpy(currprefs.dfxlist[0], _T("g_Disk1.zip"));
+    _tcscpy(currprefs.dfxlist[1], _T("g_Disk2.zip"));
+    _tcscpy(currprefs.dfxlist[2], _T("g_Disk3.zip"));
+    _tcscpy(currprefs.floppyslots[0].df, _T("g_Disk1.zip"));
+    CHECK(host_keyboard_hotkey(0, 43, HOST_KEY_NEXT, 88, 88, 1) && action == 0);
+    CHECK(!_tcscmp(changed_prefs.floppyslots[0].df, _T("g_Disk2.zip")));
+    CHECK(host_keyboard_hotkey(0, 44, HOST_KEY_PRIOR, 88, 88, 1));
+    CHECK(!_tcscmp(changed_prefs.floppyslots[0].df, _T("g_Disk3.zip")));  /* wraps */
+    currprefs.dfxlist[0][0] = currprefs.dfxlist[1][0] = currprefs.dfxlist[2][0] = 0;
+    currprefs.floppyslots[0].df[0] = 0;
     action = 0;
     CHECK(host_keyboard_hotkey(0, 88, HOST_KEY_F12, 88, 88, 0) && action == 0);
     currprefs.host_guikey = 0x100;

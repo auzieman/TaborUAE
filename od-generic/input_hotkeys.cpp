@@ -33,6 +33,25 @@ static const int np[] = {HOST_KEY_NUMPAD0,
 			 9,
 			 -1};
 
+/* Step DF0 through the configured disk list (diskimageN) like FS-UAE and
+ * E-UAE do. WinUAE's own next/previous disk edits the file name ("Disk1" ->
+ * "Disk2"), which misses zipped images and lists that don't follow it. */
+static bool disk_list_step(int dir)
+{
+    int n = 0, cur = -1;
+    while (n < MAX_SPARE_DRIVES && currprefs.dfxlist[n][0]) {
+	if (cur < 0 && !_tcscmp(currprefs.floppyslots[0].df, currprefs.dfxlist[n]))
+	    cur = n;
+	n++;
+    }
+    if (n < 2 || cur < 0)
+	return false;
+    int next = (cur + dir + n) % n;
+    _tcscpy(changed_prefs.floppyslots[0].df, currprefs.dfxlist[next]);
+    set_config_changed();
+    return true;
+}
+
 bool host_keyboard_hotkey(int keyboard, int native_code, int key, int default_gui, int f12,
 			  int newstate)
 {
@@ -149,12 +168,14 @@ bool host_keyboard_hotkey(int keyboard, int native_code, int key, int default_gu
 	    break;
 	/* same F12 combinations as FS-UAE / E-UAE on the A1222 launchers */
 	case HOST_KEY_NEXT:
-	    if (spc)
-		code = AKS_DISK_NEXT0;
-	    break;
 	case HOST_KEY_PRIOR:
-	    if (spc)
-		code = AKS_DISK_PREV0;
+	    if (spc) {
+		int dir = scancode == HOST_KEY_NEXT ? 1 : -1;
+		if (disk_list_step(dir))
+		    special = true;
+		else
+		    code = dir > 0 ? AKS_DISK_NEXT0 : AKS_DISK_PREV0;
+	    }
 	    break;
 	case HOST_KEY_Q:
 	    if (spc)
