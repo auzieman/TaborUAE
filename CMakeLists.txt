@@ -2264,6 +2264,7 @@ set(WINUAE_CORE_SOURCES
     od-unix/mman.cpp
     od-unix/path_expand.cpp
     od-unix/parallel.cpp
+    od-unix/winlaunch.cpp
     od-unix/registry.cpp
     od-unix/romscan.cpp
     od-unix/rtg.cpp

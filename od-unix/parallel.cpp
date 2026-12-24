@@ -261,10 +261,13 @@ int isprinteropen(void)
 	return printer_output != NULL;
 }
 
+extern void unix_install_ahi_trap(void);
+
 void initparallel(void)
 {
 	closeprinter();
 	close_parallel_direct();
+	unix_install_ahi_trap();
 }
 
 int parallel_direct_write_data(uae_u8 v, uae_u8 dir)
