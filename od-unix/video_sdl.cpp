@@ -320,8 +320,14 @@ static bool pop_queued_video_frame(unix_pending_video_frame *frame)
     return true;
 }
 
+/* Bumped whenever GL frame textures or the GL context are recreated: a new
+   texture can get the old name back but has no contents, so the partial
+   (dirty-row) upload must start with a full frame. */
+static unsigned s_gl_tex_gen = 1;
+
 static void destroy_frame_textures(void)
 {
+    s_gl_tex_gen++;
     for (SDL_Texture *texture : s_textures) {
         SDL_DestroyTexture(texture);
     }
@@ -1233,6 +1239,7 @@ static bool unix_gl_ensure_context(int width, int height)
 
     s_vsync_applied = -1;
     s_gl_context = SDL_GL_CreateContext(s_window);
+    s_gl_tex_gen++;
     if (!s_gl_context) {
         write_log(_T("OpenGL shader pipeline: context creation failed: %s\n"), SDL_GetError());
         s_gl_failed = true;
@@ -1403,6 +1410,7 @@ extern bool unix_rtg_take_dirty_rows(const uae_u8 *pixels, int *y0, int *y1);
 /* RTG frames come with the rows changed since the last one: keep them in a
    single texture and upload only those rows (nothing on an idle screen). */
 static GLuint s_gl_partial_tex;
+static unsigned s_gl_partial_gen;
 static const uae_u8 *s_gl_partial_pixels;
 static int s_gl_partial_w, s_gl_partial_h, s_gl_partial_rowbytes;
 static unsigned s_gl_st_frames, s_gl_st_skipped, s_gl_st_partial, s_gl_st_full;
@@ -1430,9 +1438,12 @@ static bool unix_gl_upload_frame(const struct unix_video_frame *frame)
     }
     s_gl_frame_unchanged = false;
     int ry0 = 0, ry1 = frame->height - 1;
-    bool have_dirty = frame->pixbytes == 4 && frame->rowbytes % 4 == 0 &&
+    /* UAE_GL_FULL=1: upload every frame whole (no dirty rows, no diff) */
+    static const bool full_only = getenv("UAE_GL_FULL") != NULL;
+    bool have_dirty = !full_only && frame->pixbytes == 4 && frame->rowbytes % 4 == 0 &&
         unix_rtg_take_dirty_rows(frame->pixels, &ry0, &ry1);
-    if (!have_dirty && frame->pixbytes == 4 && frame->rowbytes % 4 == 0 && !getenv("UAE_GL_NODIFF")) {
+    if (!have_dirty && !full_only && frame->pixbytes == 4 && frame->rowbytes % 4 == 0 &&
+        !getenv("UAE_GL_NODIFF")) {
         /* Native chipset frames: find changed rows against the last upload.
            memcmp stops at the first difference, so this costs a compare of
            the unchanged rows only, cheaper than uploading them (Mesa copies
@@ -1471,13 +1482,15 @@ static bool unix_gl_upload_frame(const struct unix_video_frame *frame)
     if (have_dirty && !s_gl_textures.empty()) {
         s_texture_index = 0;
         s_gl_texture = s_gl_textures[0];
-        bool same = s_gl_partial_tex == s_gl_texture && s_gl_partial_pixels == frame->pixels &&
+        bool same = s_gl_partial_tex == s_gl_texture && s_gl_partial_gen == s_gl_tex_gen &&
+            s_gl_partial_pixels == frame->pixels &&
             s_gl_partial_w == frame->width && s_gl_partial_h == frame->height &&
             s_gl_partial_rowbytes == frame->rowbytes;
         if (!same) {
             ry0 = 0;
             ry1 = frame->height - 1;
             s_gl_partial_tex = s_gl_texture;
+            s_gl_partial_gen = s_gl_tex_gen;
             s_gl_partial_pixels = frame->pixels;
             s_gl_partial_w = frame->width;
             s_gl_partial_h = frame->height;
