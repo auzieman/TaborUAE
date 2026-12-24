@@ -128,6 +128,23 @@ bool host_keyboard_hotkey(int keyboard, int native_code, int key, int default_gu
 		special = true;
 	    }
 	    break;
+	/* same F12 combinations as FS-UAE / E-UAE on the A1222 launchers */
+	case HOST_KEY_NEXT:
+	    if (key_specialpressed())
+		code = AKS_DISK_NEXT0;
+	    break;
+	case HOST_KEY_PRIOR:
+	    if (key_specialpressed())
+		code = AKS_DISK_PREV0;
+	    break;
+	case HOST_KEY_Q:
+	    if (key_specialpressed())
+		code = AKS_QUIT;
+	    break;
+	case HOST_KEY_S:
+	    if (key_specialpressed())
+		code = AKS_TOGGLEWINDOWEDFULLSCREEN;
+	    break;
 	}
     }
 
