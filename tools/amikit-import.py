@@ -19,6 +19,16 @@ import sys
 import tempfile
 import zipfile
 
+# AmiKit's Windows defaults that cost a slow host for nothing on an RTG
+# Workbench (A1222 / e500v2): exact blitter timing, per-line collision
+# checks, the costliest sound filter, line doubling on the CPU.
+TUNED = {"immediate_blits": "true", "collision_level": "none",
+         "sound_interpol": "none", "gfx_linemode": "none"}
+
+# Preloaded when present (tabor-game-tuning): line-prefetching memcpy for
+# Mesa's uploads, sqrt without fenv syscalls for the FPU emulation.
+PRELOAD = ("/usr/lib/tabor-games/libfastcopy.so", "/usr/lib/tabor-games/libfastsqrt.so")
+
 # Lines from the Windows config that only make sense on that host.
 DROP_PREFIXES = ("win32.", "input.", "uaehf", "joyportfriendlyname",
                  "joyportname", "gfx_display", "gfx_api", "sound_device")
@@ -96,6 +106,9 @@ def translate(lines, dest, rom, gfx_max):
             # 70% of each frame (custom.cpp vsync wait). Use the whole frame.
             out.append("; cpu_throttle %s raised to 0 (full CPU budget)" % val)
             val = "0"
+        elif key in TUNED and val != TUNED[key]:
+            out.append("; %s %s changed to %s (slow host)" % (key, val, TUNED[key]))
+            val = TUNED[key]
         elif key == "gfxcard_size" and gfx_max and int(val) > gfx_max:
             out.append("; gfxcard_size %s lowered to %d (JIT address window)"
                        % (val, gfx_max))
@@ -160,14 +173,16 @@ def main():
     extra = " -nomt" if platform.machine() in ("ppc", "powerpc") else ""
     # AmiKit hands host files to winlaunch relative to WinUAE's directory
     # (../AmiKit/RabbitHole/T/...): run from an equivalent one.
+    preload = ":".join(p for p in PRELOAD if os.path.exists(p))
+    env = ("env LD_PRELOAD=%s " % preload) if preload else ""
     workdir = os.path.join(dest, "WinUAE")
     os.makedirs(workdir, exist_ok=True)
     launcher = os.path.join(dest, "amikit")
     with open(launcher, "w") as f:
         f.write('#!/bin/sh\n# AmiKit XE on the native build. Log: /tmp/amikit.log\n'
                 'cd "%s" || exit 1\n'
-                'exec %s -f "%s"%s "$@" > /tmp/amikit.log 2>&1\n'
-                % (workdir, a.winuae, uae, extra))
+                'exec %s%s -f "%s"%s "$@" > /tmp/amikit.log 2>&1\n'
+                % (workdir, env, a.winuae, uae, extra))
     os.chmod(launcher, 0o755)
     print("launcher", launcher)
 
