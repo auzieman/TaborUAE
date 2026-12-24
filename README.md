@@ -1,3 +1,52 @@
+# TaborUAE
+
+TaborUAE is a fork of [WinUAE](https://github.com/tonioni/WinUAE) for Linux
+and other non-Windows hosts, built on the FS-UAE main tree and its Unix
+(`od-unix`) port. It runs the WinUAE core natively, without Wine, and aims to
+open AmiKit and Amiga Forever content directly.
+
+It started on the [A1222 "Tabor"](https://www.a-eon.com/) (PowerPC e500v2,
+big-endian) and runs on x86_64 Linux as well.
+
+## What is new here
+
+- Big-endian host support (memory access, RTG and GL texture formats).
+- A PowerPC JIT for the 68k CPU (`jit/ppc`, 32-bit big-endian; integer core
+  done, FPU JIT planned). See `jit/ppc/PLAN.md` and `jit/ppc/ROADMAP.md`.
+- RTG and display work: dirty-row RTG rendering, partial GL uploads, present
+  skipping for idle screens.
+- `tools/amikit-import.py`: sets up an AmiKit XE install from the
+  distribution you bought (zip, MSI or an existing Windows install) and
+  writes a native config and launcher. No Windows installer or Wine.
+- Builds on musl (Alpine) as well as glibc.
+
+## You bring the content
+
+TaborUAE contains no Kickstart ROMs, AmigaOS, AmiKit or Amiga Forever files.
+Use your own copies; the importer only points the emulator at them.
+
+## Building
+
+CMake, SDL3 and (for the configuration UI) Qt 6. See
+[README_unix.md](README_unix.md).
+
+## Status
+
+Work in progress. AmiKit XE boots on the A1222 with the PowerPC JIT and on
+x86_64 Linux with the x86 JIT. Known issue under investigation: RTG
+Workbench screens can show missing rows after a screen mode switch.
+
+## Credits and license
+
+WinUAE is by Toni Wilen and contributors; UAE by Bernd Schmidt and many
+others; FS-UAE and the shared tree by Frode Solheim; plus the authors of the
+Unix port. TaborUAE changes are by auzieman and contributors.
+
+Licensed under the GNU General Public License version 2, see
+[COPYING](COPYING).
+
+---
+
 # FS-UAE
 
 See [od-fs/README.md](od-fs/README.md) for the full FS-UAE README file.
