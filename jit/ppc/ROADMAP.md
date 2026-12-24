@@ -30,9 +30,22 @@ content directly, without Wine/Bottles or the Windows RetroPlatform player.
      with `rp9-manifest.xml` + media; the core already reads files from
      `.rp9` zips (zfile.cpp), the manifest -> prefs translation is new.
    - Old FS-UAE `.fs-uae` configs (the existing A1222 launchers).
-5. Same build on the laptop (x86_64 already has the upstream JIT) to
+5. AmiKit host tunnel ("RabbitHole"): AmiKit's `C:winlaunch` starts host
+   programs through a faked native library (`winlaunch.alib`, `_launch` ->
+   ShellExecuteA) that only exists in od-win32/ahidsound_dsonly.cpp. Port
+   it to od-unix: URLs/documents -> xdg-open, program names (firefox,
+   chrome, vlc, notepad, libreoffice) -> a small Linux mapping table,
+   spawned detached. RabbitHole T/WinPath and T/AFOnlinePath must point at
+   host folders (they hold `WinDH_C:...` paths for Windows' auto-mounted
+   C: drive; Amiga Forever's "Amiga Files" is reached that way).
+6. AmiKit boot: AmiKit = Kickstart 3.1 + AmigaOS 3.9 BB2 ROM modules
+   (LoadModule ROMUPDATE, then a reboot) + AfA_OS + patches. AfA_OS
+   TrueType font rendering is ~37 s of the boot (FPU-bound: FPU JIT helps).
+   Try Amiga Forever's amiga-os-3x0.rom (+ rom.key) to skip the reboot.
+   AmiKit's own image (AmiKit.hdf = VHD, SFS partition) boots directly.
+7. Same build on the laptop (x86_64 already has the upstream JIT) to
    replace Bottles for AmiKit there.
-6. Offer the BE, PPC JIT and importer work upstream (FS-UAE main).
+8. Offer the BE, PPC JIT and importer work upstream (FS-UAE main).
 
 ## Track B: AmigaOS 4 port
 
