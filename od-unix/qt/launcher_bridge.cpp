@@ -966,12 +966,18 @@ int runWinUaeQtLauncherForPrefsWithConfigSnapshot(
         ? QString::fromLocal8Bit(displayConfigPath)
         : QString();
     bridgeApplyStyleSetting();
+    /* The hardware page previews by applying the dialog's config to its
+     * context. At runtime prefs is the live changed_prefs, which the
+     * emulator picks up even when the dialog is cancelled: give the preview
+     * a scratch copy. Start/Reset commit the result to prefs below. */
+    static struct uae_prefs previewPrefs;
+    copy_prefs(prefs, &previewPrefs);
     WinUaeQtLauncherResult result = runWinUaeQtLauncherForConfig(
         argc,
         argv,
         initialConfig,
         displayPath,
-        bridgeHardwareProvider(prefs, runtimeActions != 0));
+        bridgeHardwareProvider(&previewPrefs, runtimeActions != 0));
     return bridgeHandleLauncherResult(result, prefs, selectedConfigPath, selectedConfigPathLen, exitCode);
 }
 

@@ -16905,6 +16905,19 @@ private:
             corePresetSettings.remove(hostSettingKey(setting.key));
             applySetting(hostSettingKey(setting.key), setting.value);
         }
+        // Configs serialize the JIT cache and 32-bit-only RAM before
+        // cpu_24bit_addressing. While cpu_model is applied the CPU page is
+        // briefly 24-bit, which gates these to None/off; apply them again
+        // now that the CPU controls describe the loaded machine.
+        static const char *const cpuGatedKeys[] = {
+            "cachesize", "z3mem_size", "megachipmem_size", "mbresmem_size", "z3mapping"
+        };
+        for (const char *key : cpuGatedKeys) {
+            const QString name = QString::fromLatin1(key);
+            if (loaded.settings().contains(name)) {
+                applySetting(name, loaded.value(name));
+            }
+        }
         for (int i = 0; i < 4; i++)
             selectLoadedFloppyBridgeProfile(i);
         selectPreferredCdSlotAfterLoad();
