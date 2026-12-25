@@ -8,6 +8,8 @@ open AmiKit and Amiga Forever content directly.
 It started on the [A1222 "Tabor"](https://www.a-eon.com/) (PowerPC e500v2,
 big-endian) and runs on x86_64 Linux as well.
 
+![AmiKit X running AmiKit Live Update in TaborUAE on the A1222, captured from the board's HDMI output](docs/screenshots/taboruae-amikit-live-update-a1222.png)
+
 ## What is new here
 
 - Big-endian host support (memory access, RTG and GL texture formats).
@@ -35,6 +37,20 @@ CMake, SDL3 and (for the configuration UI) Qt 6. See
 Work in progress. AmiKit XE boots on the A1222 with the PowerPC JIT and on
 x86_64 Linux with the x86 JIT. Known issue under investigation: RTG
 Workbench screens can show missing rows after a screen mode switch.
+
+On the A1222 (December 2026):
+
+- **AmiKit is the target.** `amikit-import.py` writes slow-host settings:
+  immediate blits, no sprite collisions, no sound interpolation, single
+  lines. The generated launcher preloads the Tabor `libfastcopy` (a
+  prefetching memcpy) and `libfastsqrt` when they are installed.
+- **Games are not there yet.** WinUAE's cycle-exact chipset costs too much
+  on a 1.2 GHz e500v2: a busy in-game frame of an AGA title runs at about a
+  quarter of full speed. Tabor Linux keeps E-UAE and FS-UAE for games for
+  now.
+- **Hotkeys.** F12 is a held modifier, and a tap of F12 opens the GUI.
+  F12+PgDn and F12+PgUp step DF0 through the configured disk list, which
+  also works for zipped ADFs. F12+S toggles fullscreen and F12+Q quits.
 
 ## Credits and license
 
