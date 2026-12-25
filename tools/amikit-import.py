@@ -138,7 +138,8 @@ def main():
     ap.add_argument("source")
     ap.add_argument("dest")
     ap.add_argument("--rom", required=True, help="Kickstart 3.1 (A1200) ROM")
-    ap.add_argument("--winuae", default="winuae", help="emulator binary")
+    ap.add_argument("--winuae", default=shutil.which("taboruae") or "winuae",
+                    help="emulator binary (default: the packaged taboruae if installed)")
     ap.add_argument("--gfx", type=int, default=None,
                     help="max RTG MB (default 128 on 32-bit PowerPC)")
     ap.add_argument("--force", action="store_true",
@@ -174,7 +175,10 @@ def main():
     # AmiKit hands host files to winlaunch relative to WinUAE's directory
     # (../AmiKit/RabbitHole/T/...): run from an equivalent one.
     preload = ":".join(p for p in PRELOAD if os.path.exists(p))
-    env = ("env LD_PRELOAD=%s " % preload) if preload else ""
+    env = "env " + ("LD_PRELOAD=%s " % preload if preload else "")
+    if os.path.exists("/usr/lib/tabor-games"):
+        # A1222: threaded Gallium + glthread, which needs Mesa +tc3 or later
+        env += "GALLIUM_THREAD=1 mesa_glthread=true "
     workdir = os.path.join(dest, "WinUAE")
     os.makedirs(workdir, exist_ok=True)
     launcher = os.path.join(dest, "amikit")
